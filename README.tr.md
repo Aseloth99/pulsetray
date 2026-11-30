@@ -178,7 +178,7 @@ flowchart LR
 
 ```
 pulsetray/
-├── package.json  package-lock.json  svelte.config.js  vite.config.js  tsconfig.json
+├── package.json  package-lock.json  vite.config.js  tsconfig.json
 ├── assets/icon.svg                 uygulama simgesinin kaynağı
 ├── scripts/collect-release.ps1     derleme çıktısını release/ klasörüne toplar, SHA256SUMS.txt yazar
 ├── src/                            SvelteKit arayüzü (static adapter, tek sayfa kipi)

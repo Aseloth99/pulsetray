@@ -1,3 +1,4 @@
+import { untrack } from "svelte";
 import { watchLeave } from "./leaveguard";
 
 class TooltipState {
@@ -22,7 +23,12 @@ class TooltipState {
   }
 
   hide() {
-    this.open = false;
+    // This can run while Svelte is updating the page: when the view changes, the focused button is removed and the
+    // browser fires its focusout right then. Writing state there threw state_unsafe_mutation, so the state is read
+    // and written untracked (the running update must not depend on it either) and only when the tooltip is open.
+    untrack(() => {
+      if (this.open) this.open = false;
+    });
     this.unwatch?.();
     this.unwatch = null;
   }

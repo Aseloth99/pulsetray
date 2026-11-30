@@ -4,7 +4,7 @@
   import { listen } from "@tauri-apps/api/event";
   import "../../app.css";
   import "../../glass.css";
-  import { tr } from "$lib/tr";
+  import { tr } from "#lib/tr.ts";
   import {
     settings,
     HUD_ITEMS,
@@ -15,10 +15,10 @@
     type HudItem,
     type StyleMode,
     type ThemeMode,
-  } from "$lib/settings.svelte";
-  import type { Lang } from "$lib/i18n";
-  import { primaryGpu, type Metrics } from "$lib/metrics.svelte";
-  import { rate, celsius } from "$lib/format";
+  } from "#lib/settings.svelte.ts";
+  import type { Lang } from "#lib/i18n.ts";
+  import { primaryGpu, type Metrics } from "#lib/metrics.svelte.ts";
+  import { rate, celsius } from "#lib/format.ts";
 
   /**
    * Desktop mini gauge: a few live numbers in a small always-on-top window (see hud.rs). Its settings come from

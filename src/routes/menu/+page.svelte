@@ -4,10 +4,10 @@
   import { listen } from "@tauri-apps/api/event";
   import "../../app.css";
   import "../../glass.css";
-  import Icon from "$lib/Icon.svelte";
-  import { tr } from "$lib/tr";
-  import { settings, applyStyle } from "$lib/settings.svelte";
-  import { menuRows, type MenuRow } from "$lib/traymenu";
+  import Icon from "#lib/Icon.svelte";
+  import { tr } from "#lib/tr.ts";
+  import { settings, applyStyle } from "#lib/settings.svelte.ts";
+  import { menuRows, type MenuRow } from "#lib/traymenu.ts";
 
   /**
    * The tray icon's right-click menu. Windows' own menu can't follow the app's look, so Rust shows this small
@@ -22,7 +22,7 @@
   let popupOpen = $state(false);
   /** The Theme row's list (System, Dark, Light) is open: it opens in place, collapsed again every time the menu is shown. */
   let themeOpen = $state(false);
-  // The order lives in $lib/traymenu.ts (and is tested there): Update · Show/Hide · Settings · Theme ▸ · Mini Gauge · Exit.
+  // The order lives in src/lib/traymenu.ts (and is tested there): Update · Show/Hide · Settings · Theme ▸ · Mini Gauge · Exit.
   const rows: MenuRow[] = $derived(
     menuRows({ offer: offerVersion, popupOpen, theme: settings.theme, themeOpen, hudOn: settings.hud.on }),
   );

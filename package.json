@@ -1,8 +1,11 @@
 {
   "name": "pulsetray",
-  "version": "1.0.13",
+  "version": "1.0.14",
   "description": "Lightweight system monitor for the Windows tray",
   "type": "module",
+  "imports": {
+    "#lib/*": "./src/lib/*"
+  },
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
@@ -18,14 +21,13 @@
     "@tauri-apps/api": "^2"
   },
   "devDependencies": {
-    "@sveltejs/adapter-static": "^3.0.10",
-    "@sveltejs/kit": "^2.65.1",
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^3.4.1",
     "@sveltejs/vite-plugin-svelte": "^7.1.2",
     "@tauri-apps/cli": "^2",
-    "svelte": "^5.56.3",
+    "svelte": "^5.59.2",
     "svelte-check": "^4.6.0",
     "typescript": "~6.0.3",
     "vite": "^8.0.16"
   }
 }
-

@@ -7,22 +7,22 @@
   import { getVersion } from "@tauri-apps/api/app";
   import "../app.css";
   import "../glass.css";
-  import Icon from "$lib/Icon.svelte";
-  import Tooltip from "$lib/Tooltip.svelte";
-  import { tip } from "$lib/tipstate.svelte";
-  import { ms } from "$lib/motion.svelte";
-  import CpuTile from "$lib/tiles/CpuTile.svelte";
-  import MemoryTile from "$lib/tiles/MemoryTile.svelte";
-  import NetworkTile from "$lib/tiles/NetworkTile.svelte";
-  import DiskTile from "$lib/tiles/DiskTile.svelte";
-  import GpuTile from "$lib/tiles/GpuTile.svelte";
-  import BatteryTile from "$lib/tiles/BatteryTile.svelte";
-  import ProcessesTile from "$lib/tiles/ProcessesTile.svelte";
-  import SystemTile from "$lib/tiles/SystemTile.svelte";
-  import PingTile from "$lib/tiles/PingTile.svelte";
-  import WifiTile from "$lib/tiles/WifiTile.svelte";
-  import type { Key } from "$lib/i18n";
-  import { tr } from "$lib/tr";
+  import Icon from "#lib/Icon.svelte";
+  import Tooltip from "#lib/Tooltip.svelte";
+  import { tip } from "#lib/tipstate.svelte.ts";
+  import { ms } from "#lib/motion.svelte.ts";
+  import CpuTile from "#lib/tiles/CpuTile.svelte";
+  import MemoryTile from "#lib/tiles/MemoryTile.svelte";
+  import NetworkTile from "#lib/tiles/NetworkTile.svelte";
+  import DiskTile from "#lib/tiles/DiskTile.svelte";
+  import GpuTile from "#lib/tiles/GpuTile.svelte";
+  import BatteryTile from "#lib/tiles/BatteryTile.svelte";
+  import ProcessesTile from "#lib/tiles/ProcessesTile.svelte";
+  import SystemTile from "#lib/tiles/SystemTile.svelte";
+  import PingTile from "#lib/tiles/PingTile.svelte";
+  import WifiTile from "#lib/tiles/WifiTile.svelte";
+  import type { Key } from "#lib/i18n.ts";
+  import { tr } from "#lib/tr.ts";
   import {
     settings,
     SYSTEM_LANG,
@@ -42,16 +42,16 @@
     type ThemeMode,
     type TrayIcon,
     type ViewMode,
-  } from "$lib/settings.svelte";
-  import { THEME_MODES, LANG_PREFS, langChoiceLabel } from "$lib/prefs";
-  import { store } from "$lib/metrics.svelte";
-  import { caps } from "$lib/caps.svelte";
-  import BatteryHistory from "$lib/BatteryHistory.svelte";
-  import UpdateView from "$lib/UpdateView.svelte";
-  import { update } from "$lib/update.svelte";
-  import { DETAIL } from "$lib/tiledetail";
-  import TileMenu from "$lib/TileMenu.svelte";
-  import { tileCopyText, type TileAction } from "$lib/tilemenu";
+  } from "#lib/settings.svelte.ts";
+  import { THEME_MODES, LANG_PREFS, langChoiceLabel } from "#lib/prefs.ts";
+  import { store } from "#lib/metrics.svelte.ts";
+  import { caps } from "#lib/caps.svelte.ts";
+  import BatteryHistory from "#lib/BatteryHistory.svelte";
+  import UpdateView from "#lib/UpdateView.svelte";
+  import { update } from "#lib/update.svelte.ts";
+  import { DETAIL } from "#lib/tiledetail.ts";
+  import TileMenu from "#lib/TileMenu.svelte";
+  import { tileCopyText, type TileAction } from "#lib/tilemenu.ts";
 
   let view = $state<"main" | "settings" | "battery" | "update">("main");
   type Notice = { id: string; text: string; url: string; level: string };

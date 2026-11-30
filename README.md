@@ -178,7 +178,7 @@ The sampler thread measures every second while the panel (or the gauge) is visib
 
 ```
 pulsetray/
-├── package.json  package-lock.json  svelte.config.js  vite.config.js  tsconfig.json
+├── package.json  package-lock.json  vite.config.js  tsconfig.json
 ├── assets/icon.svg                 source of the app icon
 ├── scripts/collect-release.ps1     collects the build output into release/ and writes SHA256SUMS.txt
 ├── src/                            SvelteKit UI (static adapter, single-page mode)
