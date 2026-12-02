@@ -261,10 +261,21 @@ mod tests {
         let path = std::env::var("WINDIR").map(|w| format!("{w}\\explorer.exe")).unwrap();
         let png = icon_png(&path, ICON_PX).expect("explorer.exe has an icon");
         assert_eq!(&png[1..4], b"PNG");
-        // The first pid has no path (0): the next one answers. (The test binary itself has no icon resource.)
+        // The first pid has no path (0): the next one answers. tauri-build (2.8 and later) puts the app's icon into
+        // every binary of this crate, so the test binary itself has one.
         let info = infos(&[("me.exe".into(), vec![0, std::process::id()])]);
         assert!(info[0].path.is_some(), "{info:?}");
-        assert!(info[0].icon.is_none(), "an exe without an icon gets none, not a made-up one");
+        assert!(info[0].icon.as_deref().is_some_and(|i| i.starts_with("data:image/png;base64,")), "{info:?}");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn an_exe_without_an_icon_gets_none_not_a_made_up_one() {
+        // where.exe is a real program with no icon resource (Explorer would show the generic one for it).
+        let path = std::env::var("WINDIR").map(|w| format!("{w}\\System32\\where.exe")).unwrap();
+        assert!(std::path::Path::new(&path).is_file(), "{path}");
+        assert_eq!(icon_png(&path, ICON_PX), None);
+        assert_eq!(icon_png(&format!("{path}.missing"), ICON_PX), None);
     }
 
     #[test]
