@@ -1,6 +1,6 @@
 {
   "name": "pulsetray",
-  "version": "1.0.16",
+  "version": "1.0.17",
   "description": "Lightweight system monitor for the Windows tray",
   "type": "module",
   "imports": {
