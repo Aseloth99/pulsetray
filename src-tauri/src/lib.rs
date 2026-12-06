@@ -55,6 +55,8 @@ const SETTLE_MAX: Duration = Duration::from_millis(250);
 const HUD_FOCUS_GUARD_MS: u64 = 700;
 /// Hidden this long, the web view is asked to give its memory back (reopening it right away stays instant).
 const TRIM_AFTER: Duration = Duration::from_secs(60);
+/// The pointer on the tray icon keeps the web views awake this long (see `warm_up`).
+const WARM_FOR_MS: u64 = 20_000;
 /// When this process started: a clean exit only proves the running version once it has been up for a while.
 static STARTED: OnceLock<Instant> = OnceLock::new();
 /// The app is exiting to install an update: the exe on disk is already the NEW one, so this exit must not "confirm" it.
@@ -118,6 +120,8 @@ struct AppState {
     anchor: Mutex<Option<(f64, f64)>>,
     /// The WebView2 runtime has been told to give memory back (popup hidden for a while).
     trimmed: AtomicBool,
+    /// Until when (ms, `now_ms`) the web views stay awake because the pointer was on the tray icon (`warm_up`).
+    warm_until: AtomicU64,
     /// Which tiles are on screen right now (pushed from the UI); only those are measured.
     features: Mutex<Features>,
     /// Latency targets, "gateway" or hosts / IPv4 addresses (pushed from the UI).
@@ -971,6 +975,27 @@ fn trim_webview(app: &AppHandle, trim: bool) {
     }
 }
 
+/// The pointer is on the tray icon, so a click may follow. A popup (or menu) hidden for a while has given its memory
+/// back (`trim_webview`), and on a busy PC Windows may have handed those pages to other programs: a click then waited
+/// while the web view paged everything back in, and the popup opened late now and then. Waking the web views now,
+/// while the hand is still on its way to the button, lets the click find them ready. Cheap when they are awake already
+/// (the pointer moving over the icon calls this many times). The sampler leaves them awake for `WARM_FOR_MS`.
+fn warm_up(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    state.warm_until.store(now_ms() + WARM_FOR_MS, Ordering::Relaxed);
+    if state.trimmed.load(Ordering::Relaxed) {
+        trim_webview(app, false);
+    }
+    if state.menu_trimmed.load(Ordering::Relaxed) {
+        trim_menu(app, false);
+    }
+}
+
+/// Whether the pointer was on the tray icon a moment ago (see `warm_up`).
+fn warm(state: &AppState) -> bool {
+    now_ms() < state.warm_until.load(Ordering::Relaxed)
+}
+
 /// Same for the right-click menu window, which is hidden almost all of the time.
 fn trim_menu(app: &AppHandle, trim: bool) {
     let state = app.state::<Arc<AppState>>();
@@ -1817,6 +1842,7 @@ pub fn run() {
                 auto_pos: Mutex::new(None),
                 anchor: Mutex::new(None),
                 trimmed: AtomicBool::new(false),
+                warm_until: AtomicU64::new(0),
                 features: Mutex::new(Features::default()),
                 ping_targets: Mutex::new(vec![ping::GATEWAY.into(), "1.1.1.1".into(), "8.8.8.8".into()]),
                 ping: Mutex::new(PingState::default()),
@@ -1933,8 +1959,8 @@ pub fn run() {
             let tray = TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().expect("app icon").clone())
                 .tooltip("PulseTray")
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click { button, button_state: MouseButtonState::Up, rect, position, .. } = event {
+                .on_tray_icon_event(|tray, event| match event {
+                    TrayIconEvent::Click { button, button_state: MouseButtonState::Up, rect, position, .. } => {
                         match button {
                             MouseButton::Left => {
                                 // An empty icon rectangle (hidden-icons flyout): the click position is the next best anchor.
@@ -1945,6 +1971,9 @@ pub fn run() {
                             _ => {}
                         }
                     }
+                    // The pointer came onto the icon: a click may follow, wake the web views for it.
+                    TrayIconEvent::Enter { .. } | TrayIconEvent::Move { .. } => warm_up(tray.app_handle()),
+                    _ => {}
                 })
                 .build(app)?;
 
@@ -2046,16 +2075,23 @@ pub fn run() {
                             hud::save_pos(hud_dir.as_ref(), pos);
                         }
                     }
+                    // The pointer was on the tray icon a moment ago: the web views stay awake for the click that may
+                    // follow, and the quiet spell before the next trim starts over.
+                    let warmed = warm(&state);
                     if visible {
                         hidden_since = None;
                         // Normally show_popup has done this already; this also repairs the (tiny) race with a trim.
                         trim_webview(&handle, false);
+                    } else if warmed {
+                        hidden_since = Some(Instant::now());
                     } else if hidden_since.get_or_insert_with(Instant::now).elapsed() >= TRIM_AFTER && !popup_visible(&handle) {
                         trim_webview(&handle, true);
                     }
                     if menu_visible(&handle) {
                         menu_hidden_since = None;
                         trim_menu(&handle, false);
+                    } else if warmed {
+                        menu_hidden_since = Some(Instant::now());
                     } else if menu_hidden_since.get_or_insert_with(Instant::now).elapsed() >= TRIM_AFTER
                         && !menu_visible(&handle)
                     {

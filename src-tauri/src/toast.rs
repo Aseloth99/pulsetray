@@ -63,6 +63,9 @@ pub fn toast_xml(title: &str, body: &str) -> String {
 /// HKCU\Software\Classes\AppUserModelId\<id>: DisplayName, IconUri.
 #[cfg(windows)]
 fn register(id: &str, name: &str, icon: Option<&Path>) -> Result<(), String> {
+    if crate::autostart::registry_writes_blocked() {
+        return Err("registry writes are off (PULSETRAY_NO_REGISTRY)".into());
+    }
     let sub = wide(&format!("Software\\Classes\\AppUserModelId\\{id}"));
     let mut key = HKEY::default();
     let rc = unsafe {

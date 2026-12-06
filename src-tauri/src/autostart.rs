@@ -112,9 +112,19 @@ pub fn is_enabled(identifier: &str) -> bool {
     read_in(RUN_KEY, &value_name(identifier)).is_some()
 }
 
+/// A live test of a build on the developer's own PC sets `PULSETRAY_NO_REGISTRY`: that copy leaves the registry alone
+/// (no "start with Windows" value on its first run, no notification registration).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn registry_writes_blocked() -> bool {
+    std::env::var_os("PULSETRAY_NO_REGISTRY").is_some()
+}
+
 /// Enable (for the running exe) or disable. Returns the state afterwards.
 #[cfg(windows)]
 pub fn set_enabled(identifier: &str, enabled: bool) -> Result<bool, String> {
+    if registry_writes_blocked() {
+        return Ok(is_enabled(identifier));
+    }
     let name = value_name(identifier);
     if enabled {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
