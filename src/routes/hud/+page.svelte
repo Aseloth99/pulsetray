@@ -4,7 +4,7 @@
   import { listen } from "@tauri-apps/api/event";
   import "../../app.css";
   import "../../glass.css";
-  import { tr } from "#lib/tr.ts";
+  import { tr, pc } from "#lib/tr.ts";
   import {
     settings,
     HUD_ITEMS,
@@ -54,20 +54,20 @@
       if (id === "cpu") {
         // like the GPU row: the temperature next to the load when there is a sensor
         const temp = m.cpuTempC != null ? ` · ${celsius(m.cpuTempC)}` : "";
-        out.push({ id, label: "CPU", value: `${m.cpuUsage.toFixed(0)}%${temp}`, pct: m.cpuUsage, color: "var(--cpu)" });
+        out.push({ id, label: "CPU", value: `${pc(m.cpuUsage)}${temp}`, pct: m.cpuUsage, color: "var(--cpu)" });
       } else if (id === "gpu") {
         const g = primaryGpu(m.gpus);
         if (!g) continue;
         const temp = g.sensors?.tempC != null ? ` · ${celsius(g.sensors.tempC)}` : "";
-        out.push({ id, label: "GPU", value: `${g.usage.toFixed(0)}%${temp}`, pct: g.usage, color: "var(--gpu)" });
+        out.push({ id, label: "GPU", value: `${pc(g.usage)}${temp}`, pct: g.usage, color: "var(--gpu)" });
       } else if (id === "ram") {
         const p = pct(m.memUsed, m.memTotal);
-        out.push({ id, label: "RAM", value: `${p.toFixed(0)}%`, pct: p, color: "var(--mem)" });
+        out.push({ id, label: "RAM", value: pc(p), pct: p, color: "var(--mem)" });
       } else if (id === "net") {
         // two lines: one long line changed the card (and window) width every second
         out.push({ id, label: tr("hudNet"), value: `↓ ${rate(m.netDown)}`, value2: `↑ ${rate(m.netUp)}`, color: "var(--net)" });
       } else if (id === "disk") {
-        out.push({ id, label: tr("disk"), value: `${m.diskActive.toFixed(0)}%`, pct: m.diskActive, color: "var(--disk)" });
+        out.push({ id, label: tr("disk"), value: pc(m.diskActive), pct: m.diskActive, color: "var(--disk)" });
       }
     }
     return out;

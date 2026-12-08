@@ -134,6 +134,56 @@ export function trPossessive(n: number | string): string {
   return zeros === 2 ? "ü" : zeros <= 5 ? "i" : zeros <= 8 ? "u" : "ı";
 }
 
+/**
+ * The Turkish "from / since" ending (-den, -dan, -ten, -tan) after a number as it is read out: 1'den (birden),
+ * 3'ten (üçten), 6'dan (altıdan), 40'tan (kırktan), 53'ten (elli üçten), 100'den (yüzden). The vowel follows the last
+ * vowel of the word, and the d hardens to t after ç, k, ş, t.
+ */
+export function trAblative(n: number | string): string {
+  const digits = String(n).replace(/[^0-9]/g, "");
+  if (!digits || /^0+$/.test(digits)) return "dan"; // sıfırdan
+  const ONES = ["", "den", "den", "ten", "ten", "ten", "dan", "den", "den", "dan"]; // bir iki üç dört beş altı yedi sekiz dokuz
+  const TENS = ["", "dan", "den", "dan", "tan", "den", "tan", "ten", "den", "dan"]; // on yirmi otuz kırk elli altmış yetmiş seksen doksan
+  const last = Number(digits[digits.length - 1]);
+  if (last) return ONES[last];
+  const tens = digits.length > 1 ? Number(digits[digits.length - 2]) : 0;
+  if (tens) return TENS[tens];
+  const zeros = digits.length - digits.replace(/0+$/, "").length;
+  // 100 ... yüzden; 1000 ... binden; milyondan; milyardan
+  return zeros <= 5 ? "den" : "dan";
+}
+
+/**
+ * The same ending after a clock time as it is read out: "17:53" is "on yedi elli üç" (53'ten), a full hour is read
+ * without its minutes ("17:00" = "on yedi": 17:00'den), and midnight "00:00" is "sıfır sıfır" (00:00'dan).
+ */
+export function trAblativeTime(hour: number, minute: number): string {
+  return trAblative(minute ? minute : hour);
+}
+
+/** How long something has lasted in its largest sensible unit, rounded down: days, else hours, else minutes. */
+export function wholeSpan(secs: number): { n: number; unit: "day" | "hour" | "minute" } {
+  const s = Math.max(0, Math.floor(secs));
+  if (s >= 86400) return { n: Math.floor(s / 86400), unit: "day" };
+  if (s >= 3600) return { n: Math.floor(s / 3600), unit: "hour" };
+  return { n: Math.floor(s / 60), unit: "minute" };
+}
+
+/**
+ * When the PC was started, for the line under the network totals: "29 Kas 17:53" / "29 Nov 17:53" (always with the
+ * day, also today: the line must read the same every day), the Turkish ending that follows it ("ten"), and the full
+ * date for the tooltip.
+ */
+export function bootMoment(unixSecs: number, lang: string): { when: string; suffix: string; full: string } {
+  const d = new Date(unixSecs * 1000);
+  const loc = lang === "tr" ? "tr-TR" : "en-GB";
+  const two = (n: number) => String(n).padStart(2, "0");
+  const time = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  const day = `${d.getDate()} ${d.toLocaleDateString(loc, { month: "short" }).replace(/\.$/, "")}`;
+  const full = `${d.toLocaleDateString(loc, { weekday: "long", day: "numeric", month: "long", year: "numeric" })} ${time}`;
+  return { when: `${day} ${time}`, suffix: trAblativeTime(d.getHours(), d.getMinutes()), full };
+}
+
 /** Chemistry codes from the battery report (4 letters from the firmware) in words: "Li-I" / "LION" -> "Li-ion". */
 export function chemistryName(code: string): string {
   const k = code.toLowerCase().replace(/[^a-z]/g, "");
@@ -164,6 +214,15 @@ export function mean(values: readonly (number | null)[]): number | null {
   return n ? sum / n : null;
 }
 
-export const percent = (v: number): string => `${v.toFixed(0)}%`;
+/**
+ * A percentage the way the language writes it: "41%" in English, "%41" in Turkish. `value` is the number as it should
+ * read (already rounded, or a text such as "12.3").
+ */
+export function pctText(value: number | string, lang: string = "en"): string {
+  return lang === "tr" ? `%${value}` : `${value}%`;
+}
+
+/** A reading as a whole-number percentage in `lang` (components use `pc` from tr.ts, which knows the language). */
+export const percent = (v: number, lang: string = "en"): string => pctText(v.toFixed(0), lang);
 export const celsius = (v: number): string => `${v.toFixed(0)} °C`;
 export const wattsNum = (w: number): string => `${w.toFixed(w < 10 ? 1 : 0)} W`;

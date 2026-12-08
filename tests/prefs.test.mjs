@@ -73,13 +73,14 @@ test("Install Updates Automatically only counts while Check for Updates Automati
   assert.equal(prefs.autoInstallActive(false, false), false);
 });
 
-test("the backend hears both update boxes (the daily check and the automatic install read them in lib.rs)", () => {
+test("the backend hears both update boxes (the periodic check and the automatic install read them in lib.rs)", () => {
   const page = read("src/routes/+page.svelte");
   assert.match(page, /invoke\("set_auto_update", \{ enabled: settings\.autoUpdate \}\)/);
   assert.match(page, /invoke\("set_auto_check", \{ enabled: settings\.autoCheck \}\)/);
   assert.match(page, /disabled=\{!settings\.autoCheck\}/, "the install box is greyed out without the check");
   const rs = read("src-tauri/src/lib.rs");
   assert.match(rs, /\n\s+set_auto_check,\n/, "the command is registered");
-  assert.match(rs, /daily_check_due\(state\.auto_check\.load/);
+  assert.match(rs, /periodic_check_due\(state\.auto_check\.load/);
+  assert.match(rs, /const UPDATE_CHECK_EVERY: u64 = 4 \* 3600;/, "the background check asks every four hours");
   assert.match(rs, /automatic_install\(\s*state\.auto_check\.load/);
 });

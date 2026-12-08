@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { lib } from "./load.mjs";
+import { lib, read } from "./load.mjs";
 
 const { dict } = await lib("i18n");
 const en = dict.en;
@@ -72,7 +72,51 @@ const LABELS = [
   "alertMemory", "alertTemp", "alertHealth", "alertHog", "alertTest", "netRates", "netTotalRate", "netToday", "powerChart", "chargeChart", "memCombined",
   "diskModels", "diskHealth", "hudTitle", "hudOn", "hudLocked", "hudHideFs", "hudMenu", "trayIcon", "chartHistory", "appReveal",
   "appEnd", "appEndConfirm", "appEndConfirmN", "menuShow", "menuHide", "menuTheme", "menuQuit", "quit", "swap", "threadCount", "os",
+  "addChart", "removeChart", "continuous", "gpu", "alertGpuTemp", "updateInstalledTitle", "updateNow", "updateCancel",
 ];
+
+test("the labels that used to be sentence case", () => {
+  assert.deepEqual([tr.addChart, tr.removeChart, tr.continuous, tr.gpu], ["Grafik Ekle", "Bu Grafiği Kaldır", "Sürekli Ölçüm", "Ekran Kartı"]);
+  assert.deepEqual([en.addChart, en.removeChart, en.continuous, en.gpu], ["Add Chart", "Remove This Chart", "Continuous", "GPU"]);
+  assert.equal(tr.alertGpuTemp, "Ekran Kartı");
+});
+
+test("a notification is titled with what happened, not with the app's name", () => {
+  assert.equal(tr.updateInstalledTitle, "Güncelleme Kuruldu");
+  assert.equal(en.updateInstalledTitle, "Update Installed");
+  const page = read("src/routes/+page.svelte");
+  assert.match(page, /invoke\("announce_update", \{ title: tr\("updateInstalledTitle"\), body: tr\("updateInstalledToast"\)/);
+  assert.doesNotMatch(page, /title: "PulseTray"/);
+});
+
+test("no exclamation marks, and an ellipsis only where something is in progress or a list goes on", () => {
+  // (PulseTray has no command that opens a file picker or asks for input, so no label ends in an ellipsis.)
+  const progress = ["waiting", "checking", "updateDownloading", "updateInstalling", "batHistLoading", "lhmInstalling", "lhmStarting", "pingHint"];
+  for (const [lang, d] of [["en", en], ["tr", tr]]) {
+    for (const [k, v] of Object.entries(d)) {
+      assert.ok(!v.includes("!"), `${lang}.${k}: ${v}`);
+      if (v.includes("…")) assert.ok(progress.includes(k), `${lang}.${k}: ${v}`);
+    }
+  }
+});
+
+test("Later on the update screen puts the version off; the back arrow and Esc only leave", () => {
+  const view = read("src/lib/UpdateView.svelte");
+  assert.match(view, /<button class="btn" onclick=\{onLater\}>\{tr\("updateLater"\)\}<\/button>/);
+  assert.match(view, /<button class="btn" onclick=\{onBack\}>\{tr\("back"\)\}<\/button>/);
+  const page = read("src/routes/+page.svelte");
+  assert.match(page, /function laterUpdate\(\) \{\s*update\.later\(\);\s*leaveUpdate\(\);\s*\}/);
+  assert.match(page, /<UpdateView current=\{version\} onLater=\{laterUpdate\} onBack=\{leaveUpdate\} \/>/);
+  assert.match(page, /aria-label=\{tr\("back"\)\} onclick=\{leaveUpdate\}/);
+  const store = read("src/lib/update.svelte.ts");
+  assert.match(store, /later\(\) \{\s*if \(!this\.offer\) return;[\s\S]*invoke\("decline_update"\)/);
+  // the backend: remembered in a file and skipped by the automatic install (the rules are tested in Rust)
+  const rust = read("src-tauri/src/lib.rs");
+  assert.match(rust, /fn decline_update\(/);
+  assert.match(rust, /\n {12}decline_update,\n/, "registered as a command");
+  assert.match(rust, /updater::write_declined\(file, Some\(version\)\)/);
+  assert.match(rust, /state\.update\.is_declined\(&o\.version, o\.mandatory\)/);
+});
 
 /** Words that start with a letter (placeholders like {n}, brackets and numbers are not words). */
 const words = (s) => s.split(/[\s/]+/).map((w) => w.replace(/^[("']+/, "")).filter((w) => /^\p{L}/u.test(w));

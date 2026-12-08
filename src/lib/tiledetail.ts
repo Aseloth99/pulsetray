@@ -95,6 +95,19 @@ export const DETAIL: Record<string, DetailDef> = {
       ["none", "none"],
     ],
   },
+  sensors: {
+    rows: [
+      ["cpu", "cpu"],
+      ["gpu", "gpu"],
+      ["board", "board"],
+      ["drives", "drives"],
+      ["fans", "fans"],
+    ],
+    badges: [
+      ["hottest", "sensorsHottest"],
+      ["none", "none"],
+    ],
+  },
   network: {
     rows: [
       ["adapter", "adapter"],

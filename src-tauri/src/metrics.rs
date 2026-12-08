@@ -4,7 +4,7 @@ use crate::gpusensors::{self, GpuSensors};
 use crate::hardware::{self, GpuStatic};
 use crate::pdh::{Pdh, PhysDisk};
 use crate::procs::ProcTable;
-use crate::usage::UsageStore;
+use crate::usage::{Counters, UsageStore};
 use crate::wifi::{self, WifiInfo};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -74,6 +74,14 @@ pub struct ProcInfo {
     pub pids: Vec<u32>,
 }
 
+/// The GPU app list of one adapter (`luid` as in `gpus`): what the app list's per-GPU tabs show.
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AdapterProcs {
+    pub luid: String,
+    pub procs: Vec<ProcInfo>,
+}
+
 /// How many apps each "top apps" list carries: the tile shows 5 (3 in the classic view) and more when its
 /// column has room to spare.
 const TOP_APPS: usize = 10;
@@ -94,7 +102,8 @@ pub struct Metrics {
     pub cpu_freq_mhz: u64,
     pub cpu_temp_c: Option<f32>,
     pub cpu_power_w: Option<f32>,
-    /// Where the CPU temperature / power came from: "acpi" / "meter" (Windows), "" = none.
+    /// Where the CPU temperature / power came from: "acpi" / "meter" (Windows), "afterburner" / "hwinfo" / "lhm"
+    /// (a monitoring tool that is running), "" = none.
     pub cpu_temp_src: &'static str,
     pub cpu_power_src: &'static str,
     // Memory
@@ -138,6 +147,8 @@ pub struct Metrics {
     pub top_mem: Vec<ProcInfo>,
     pub top_disk: Vec<ProcInfo>,
     pub top_gpu: Vec<ProcInfo>,
+    /// `top_gpu` per adapter, in the order of `gpus`; only with two or more GPUs (empty otherwise).
+    pub top_gpu_by_adapter: Vec<AdapterProcs>,
     /// The top lists were measured in this sample (they cover the time since the previous measurement).
     #[serde(skip)]
     pub procs_sampled: bool,
@@ -148,6 +159,10 @@ pub struct Metrics {
     pub thread_count: u32,
     pub handle_count: u32,
     pub uptime_secs: u64,
+    /// When the PC was started (unix seconds; 0 = not known): the "since boot" network totals count from then.
+    pub boot_time: u64,
+    /// Temperatures and fans from LibreHardwareMonitor while it runs (lhm.rs); its `status` says whether it does.
+    pub sensors: crate::lhm::Report,
 }
 
 /// What the UI currently shows. Everything that isn't on screen is simply not measured:
@@ -185,7 +200,11 @@ struct Cache {
     cpu_temp_src: &'static str,
     cpu_power_src: &'static str,
     gpus: Vec<GpuNow>,
+    /// The last answer of LibreHardwareMonitor (copied every tick, see lhm.rs).
+    sensors: crate::lhm::Report,
     gpu_pids: HashMap<u32, f32>,
+    /// The same per listed adapter (see `adapter_pids`); empty with fewer than two GPUs.
+    gpu_adapter_pids: Vec<(String, HashMap<u32, f32>)>,
     battery_detail: Option<BatteryDetail>,
     wifi: Option<WifiInfo>,
     wifi_present: bool,
@@ -195,6 +214,7 @@ struct Cache {
     top_mem: Vec<ProcInfo>,
     top_disk: Vec<ProcInfo>,
     top_gpu: Vec<ProcInfo>,
+    top_gpu_by_adapter: Vec<AdapterProcs>,
     procs_sampled: bool,
     procs_gpu_fresh: bool,
     /// When the per-process GPU loads were last read.
@@ -208,6 +228,8 @@ pub struct Sampler {
     pdh: Option<Pdh>,
     gpus: Vec<GpuStatic>,
     usage: UsageStore,
+    /// When the PC was started (unix seconds), read once: "now minus the uptime" wobbles by a second between readings.
+    boot_time: u64,
     session: (u64, u64),
     last: Instant,
     last_save: Instant,
@@ -296,6 +318,33 @@ fn relist_gpus(current: &[GpuStatic], wait: Duration) -> (Option<Vec<GpuStatic>>
     (if same || fresh.is_empty() { None } else { Some(fresh) }, wait)
 }
 
+/// The CPU temperature and where it comes from. A running Afterburner / HWiNFO first (read every tick), then
+/// LibreHardwareMonitor (asked every few seconds): all three know the real die temperature. Windows' own ACPI
+/// zone is only the fallback.
+fn pick_cpu_temp(ext: Option<(f32, &'static str)>, lhm: Option<f32>, win: Option<f32>) -> (Option<f32>, &'static str) {
+    match (ext, lhm) {
+        (Some((t, src)), _) => (Some(t), src),
+        (None, Some(t)) => (Some(t), "lhm"),
+        (None, None) => (win, if win.is_some() { "acpi" } else { "" }),
+    }
+}
+
+/// LibreHardwareMonitor's GPU readings fill what the driver did not give for the same card (the driver's own
+/// values stay), and each reading is marked with the adapter it was matched to (see `lhm::match_gpus`).
+fn fill_gpu_sensors(gpus: &mut [GpuNow], sensors: &mut crate::lhm::Sensors) {
+    if sensors.gpus.is_empty() {
+        return;
+    }
+    let app: Vec<String> = gpus.iter().map(|g| g.name.clone()).collect();
+    let theirs: Vec<String> = sensors.gpus.iter().map(|g| g.name.clone()).collect();
+    for (g, hit) in gpus.iter_mut().zip(crate::lhm::match_gpus(&app, &theirs)) {
+        let Some(r) = hit.and_then(|i| sensors.gpus.get_mut(i)) else { continue };
+        r.luid = Some(g.luid.clone());
+        g.sensors.temp_c = g.sensors.temp_c.or(r.temp_c);
+        g.sensors.fan_rpm = g.sensors.fan_rpm.or(r.fan_rpm);
+    }
+}
+
 /// Reading a GPU's sensors (NVML, D3DKMT) can wake a sleeping laptop dGPU and keep it awake, which costs
 /// battery. An adapter with no load and nothing allocated is idle, so leave it alone until it has work.
 fn worth_probing(usage: f32, dedicated_used: u64) -> bool {
@@ -342,6 +391,7 @@ impl Sampler {
             pdh: Pdh::new(),
             gpus,
             usage: UsageStore::load(data_dir),
+            boot_time: System::boot_time(),
             session: (0, 0),
             last: Instant::now(),
             last_save: Instant::now(),
@@ -374,6 +424,8 @@ impl Sampler {
 
         // --- network (always: tooltip + daily totals)
         let (mut rx, mut tx, mut boot_rx, mut boot_tx) = (0u64, 0u64, 0u64, 0u64);
+        // What Windows has counted per adapter: kept with today's totals (usage.rs).
+        let mut counted = Counters { boot_time: self.boot_time, ..Default::default() };
         let mut best: Option<(u64, NetAdapterNow)> = None;
         let names: Vec<&str> = self.networks.keys().map(|n| n.as_str()).collect();
         for (name, data) in self.networks.iter() {
@@ -384,6 +436,7 @@ impl Sampler {
             tx += data.transmitted();
             boot_rx += data.total_received();
             boot_tx += data.total_transmitted();
+            counted.adapters.insert(name.clone(), (data.total_received(), data.total_transmitted()));
             if visible {
                 if let Some(ip) = data.ip_networks().iter().find(|n| n.addr.is_ipv4()) {
                     // Lifetime traffic keeps the choice stable (per-tick traffic would flip between near-ties).
@@ -403,7 +456,7 @@ impl Sampler {
         }
         self.session.0 += rx;
         self.session.1 += tx;
-        self.usage.add(rx, tx);
+        self.usage.record(rx, tx, counted);
         if self.last_save.elapsed() > Duration::from_secs(30) {
             self.usage.save();
             self.last_save = Instant::now();
@@ -421,6 +474,9 @@ impl Sampler {
         };
         let core_mhz = if c.core_mhz.len() == per_core.len() { c.core_mhz.clone() } else { Vec::new() };
         let (swap_total, swap_used) = c.pagefile.unwrap_or_else(|| (self.sys.total_swap(), self.sys.used_swap()));
+        let mut gpus = c.gpus.clone();
+        let mut sensors = c.sensors.clone();
+        fill_gpu_sensors(&mut gpus, &mut sensors.sensors);
         Metrics {
             ts_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -460,7 +516,7 @@ impl Sampler {
             disks: c.disks.clone(),
             phys_disks: c.phys_disks.clone(),
             disk_health: c.disk_health.clone(),
-            gpus: c.gpus.clone(),
+            gpus,
             battery: read_battery(c.battery_detail.clone()),
             wifi: c.wifi.clone(),
             wifi_present: c.wifi_present,
@@ -469,12 +525,15 @@ impl Sampler {
             top_mem: c.top_mem.clone(),
             top_disk: c.top_disk.clone(),
             top_gpu: c.top_gpu.clone(),
+            top_gpu_by_adapter: c.top_gpu_by_adapter.clone(),
             procs_sampled,
             procs_gpu_fresh: procs_sampled && c.procs_gpu_fresh,
             process_count: c.perf.0,
             thread_count: c.perf.1,
             handle_count: c.perf.2,
             uptime_secs: System::uptime(),
+            boot_time: self.boot_time,
+            sensors,
         }
     }
 
@@ -538,12 +597,10 @@ impl Sampler {
             None => (None, None),
         };
         // A running Afterburner / HWiNFO knows the real die temperature and package power (AMD gives Windows
-        // neither); the ACPI zone and the Intel energy meter are only the fallback.
+        // neither), and so does LibreHardwareMonitor; the ACPI zone and the Intel energy meter are only the fallback.
         let ext = crate::extsensors::cpu();
-        (c.cpu_temp, c.cpu_temp_src) = match ext.temp {
-            Some((t, src)) => (Some(t), src),
-            None => (win_temp, if win_temp.is_some() { "acpi" } else { "" }),
-        };
+        c.sensors = crate::lhm::report();
+        (c.cpu_temp, c.cpu_temp_src) = pick_cpu_temp(ext.temp, c.sensors.sensors.cpu_temp_c, win_temp);
         (c.cpu_power, c.cpu_power_src) = match ext.power {
             Some((w, src)) => (Some(w), src),
             None => (win_power, if win_power.is_some() { "meter" } else { "" }),
@@ -566,7 +623,7 @@ impl Sampler {
         if (f.gpu || (visible && f.processes)) && every2 {
             if let Some(p) = &self.pdh {
                 p.collect_gpu();
-                let (counters, pids) = p.gpus();
+                let (counters, pids, by_adapter) = p.gpus();
                 if f.gpu {
                     let ids: HashSet<String> = counters.keys().cloned().collect();
                     let stale = gpu_list_stale(self.counter_luids.as_ref(), &ids, all_have_counters(&self.gpus, &ids));
@@ -584,6 +641,7 @@ impl Sampler {
                     }
                 }
                 c.gpu_pids = pids;
+                c.gpu_adapter_pids = adapter_pids(&self.gpus, &by_adapter);
                 c.gpu_pids_at = Some(Instant::now());
                 c.gpus = self
                     .gpus
@@ -667,6 +725,7 @@ impl Sampler {
                 c.top_mem = top(|p| p.mem as f64);
                 c.top_disk = top(|p| p.disk);
                 c.top_gpu = top(|p| p.gpu as f64);
+                c.top_gpu_by_adapter = if gpu_fresh { adapter_tops(&all, &c.gpu_adapter_pids) } else { Vec::new() };
                 c.procs_sampled = true;
                 c.procs_gpu_fresh = gpu_fresh;
             }
@@ -792,6 +851,44 @@ fn assign_guest_gpu(all: &mut [ProcInfo], load: f32) -> bool {
     true
 }
 
+/// The per-process GPU loads of every listed adapter, in the list's order (only with two or more adapters: one
+/// needs no tabs). A card's alias LUIDs (the same card listed twice, a virtual display folded into it) count the
+/// way they do for its usage: the busier reading. LUIDs no listed adapter owns are left out here; they still
+/// count in the all-GPU list.
+fn adapter_pids(gpus: &[GpuStatic], by_luid: &crate::pdh::AdapterPids) -> Vec<(String, HashMap<u32, f32>)> {
+    if gpus.len() < 2 {
+        return Vec::new();
+    }
+    gpus.iter()
+        .map(|g| {
+            let mut pids = by_luid.get(&g.luid).cloned().unwrap_or_default();
+            for (pid, v) in g.alias_luids.iter().filter_map(|a| by_luid.get(a)).flatten() {
+                let e = pids.entry(*pid).or_default();
+                *e = e.max(*v);
+            }
+            (g.luid.clone(), pids)
+        })
+        .collect()
+}
+
+/// `top_gpu` of each adapter: the same apps (grouped by name like every list) with only their load on that
+/// adapter, the adapter's guest work (pid 0) going to the VM host the way it does in `top_gpu`.
+fn adapter_tops(all: &[ProcInfo], adapters: &[(String, HashMap<u32, f32>)]) -> Vec<AdapterProcs> {
+    adapters
+        .iter()
+        .map(|(luid, loads)| {
+            let mut v: Vec<ProcInfo> = all
+                .iter()
+                .map(|p| ProcInfo { gpu: p.pids.iter().map(|pid| loads.get(pid).copied().unwrap_or(0.0)).sum(), ..p.clone() })
+                .collect();
+            assign_guest_gpu(&mut v, loads.get(&0).copied().unwrap_or(0.0));
+            v.sort_by(|a, b| b.gpu.total_cmp(&a.gpu));
+            v.truncate(TOP_APPS);
+            AdapterProcs { luid: luid.clone(), procs: v }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod bench {
     use super::*;
@@ -870,6 +967,31 @@ mod bench {
         }
         println!("busy samples {busy}, explained {explained}, largest gap {worst:.1} points");
         assert!(busy == 0 || explained == busy, "the list left a busy card unexplained in {} of {busy} samples", busy - explained);
+    }
+
+    #[test]
+    #[ignore = "needs the Windows GPU counters: run with --ignored --nocapture"]
+    fn live_each_gpu_has_its_own_app_list() {
+        let mut s = Sampler::new(None);
+        let f = Features { processes: true, gpu: true, ..Features::default() };
+        let mut m = s.sample(true, f);
+        for _ in 0..7 {
+            std::thread::sleep(Duration::from_millis(1000));
+            m = s.sample(true, f);
+        }
+        let all = m.top_gpu.iter().take(3).map(|p| format!("{} {:.1}", p.name, p.gpu)).collect::<Vec<_>>();
+        println!("all GPUs: {all:?}");
+        for a in &m.top_gpu_by_adapter {
+            let name = m.gpus.iter().find(|g| g.luid == a.luid).map_or("?", |g| g.name.as_str());
+            let top = a.procs.iter().take(3).map(|p| format!("{} {:.1}", p.name, p.gpu)).collect::<Vec<_>>();
+            println!("{name} ({}): {top:?}", a.luid);
+        }
+        let tabs: Vec<&str> = m.top_gpu_by_adapter.iter().map(|a| a.luid.as_str()).collect();
+        if m.gpus.len() >= 2 {
+            assert_eq!(tabs, m.gpus.iter().map(|g| g.luid.as_str()).collect::<Vec<_>>(), "one list per GPU tab");
+        } else {
+            assert!(tabs.is_empty());
+        }
     }
 
     #[test]
@@ -1077,5 +1199,54 @@ mod unit {
         for n in ["Ethernet", "Wi-Fi", "Realtek USB GbE Family Controller", "MediaTek Wi-Fi 6 MT7921 Wireless LAN Card", "Intel(R) Ethernet Connection (7) I219-V"] {
             assert!(!is_virtual(n), "{n}");
         }
+    }
+
+    #[test]
+    fn the_cpu_temperature_comes_from_the_best_source_that_has_one() {
+        assert_eq!(pick_cpu_temp(Some((71.0, "afterburner")), Some(70.0), Some(27.8)), (Some(71.0), "afterburner"));
+        assert_eq!(pick_cpu_temp(Some((69.5, "hwinfo")), None, None), (Some(69.5), "hwinfo"));
+        assert_eq!(pick_cpu_temp(None, Some(70.0), Some(27.8)), (Some(70.0), "lhm"), "LibreHardwareMonitor before the ACPI zone");
+        // LibreHardwareMonitor is not running: exactly what there was before it
+        assert_eq!(pick_cpu_temp(None, None, Some(48.0)), (Some(48.0), "acpi"));
+        assert_eq!(pick_cpu_temp(None, None, None), (None, ""));
+    }
+
+    #[test]
+    fn lhm_fills_only_what_the_gpu_driver_left_empty() {
+        use crate::lhm::{GpuReading, Sensors};
+        let gpu = |luid: &str, name: &str, temp_c: Option<f32>, fan_rpm: Option<u32>| GpuNow {
+            luid: luid.into(),
+            name: name.into(),
+            sensors: GpuSensors { temp_c, fan_rpm, fan_pct: Some(40), ..Default::default() },
+            ..Default::default()
+        };
+        let reading = |name: &str, temp_c: f32, fan_rpm: u32| GpuReading {
+            name: name.into(),
+            temp_c: Some(temp_c),
+            hot_spot_c: None,
+            fan_rpm: Some(fan_rpm),
+            luid: None,
+        };
+        // the driver knows the NVIDIA card's temperature (not its fan speed) and nothing about the integrated GPU
+        let mut gpus = vec![gpu("luid_a", "AMD Radeon(TM) Graphics", None, None), gpu("luid_b", "NVIDIA GeForce RTX 3060", Some(55.0), None)];
+        let mut sensors = Sensors {
+            gpus: vec![reading("NVIDIA GeForce RTX 3060", 54.0, 1400), reading("AMD Radeon(TM) Graphics", 47.0, 0), reading("Some Other Card", 30.0, 900)],
+            ..Default::default()
+        };
+        fill_gpu_sensors(&mut gpus, &mut sensors);
+        assert_eq!((gpus[0].sensors.temp_c, gpus[0].sensors.fan_rpm), (Some(47.0), Some(0)));
+        assert_eq!((gpus[1].sensors.temp_c, gpus[1].sensors.fan_rpm), (Some(55.0), Some(1400)), "the driver's own temperature stays");
+        assert_eq!(gpus[1].sensors.fan_pct, Some(40), "nothing else is touched");
+        let linked: Vec<Option<&str>> = sensors.gpus.iter().map(|g| g.luid.as_deref()).collect();
+        assert_eq!(linked, vec![Some("luid_b"), Some("luid_a"), None], "a card the app does not list stays unlinked");
+
+        // LibreHardwareMonitor absent (no readings): the GPUs are exactly what the driver gave
+        let mut alone = vec![gpu("luid_b", "NVIDIA GeForce RTX 3060", Some(55.0), None)];
+        fill_gpu_sensors(&mut alone, &mut Sensors::default());
+        assert_eq!((alone[0].sensors.temp_c, alone[0].sensors.fan_rpm), (Some(55.0), None));
+        // no GPU in the app's list: nothing to fill, nothing linked
+        let mut orphan = Sensors { gpus: vec![reading("NVIDIA GeForce RTX 3060", 54.0, 1400)], ..Default::default() };
+        fill_gpu_sensors(&mut [], &mut orphan);
+        assert_eq!(orphan.gpus[0].luid, None);
     }
 }

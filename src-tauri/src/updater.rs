@@ -748,6 +748,40 @@ pub fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+// ------------------------------------------------------------------ "Later"
+
+/// The file (in the app's data folder) that remembers the version the user said "Later" to.
+pub const DECLINED_FILE: &str = "update_declined.txt";
+
+/// A version as it may stand in that file: digits and dots only.
+fn plain_version(v: &str) -> Option<String> {
+    let v = v.trim().trim_start_matches('v');
+    let ok = !v.is_empty() && v.len() <= 32 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    ok.then(|| v.to_string())
+}
+
+/// The version put off in an earlier run. Nothing when the file is missing or damaged, and nothing once the running
+/// version has caught up with it (the record is of no use then).
+pub fn read_declined(file: &Path, current: &str) -> Option<String> {
+    let v = plain_version(&std::fs::read_to_string(file).ok()?)?;
+    is_newer(&v, current).then_some(v)
+}
+
+/// Remembers the declined version (None: forget it, the user pressed "Update" after all).
+pub fn write_declined(file: &Path, version: Option<&str>) {
+    match version.and_then(plain_version) {
+        Some(v) => {
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(file, v);
+        }
+        None => {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
 // ------------------------------------------------------------------ command line
 
 /// The value after `flag` (`--wait-pid 123`).
@@ -823,6 +857,34 @@ mod tests {
     use serde_json::json;
     use std::io::Cursor;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn the_declined_version_survives_a_restart_until_it_is_overtaken() {
+        let dir = std::env::temp_dir().join(format!("pt_declined_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("sub").join(DECLINED_FILE);
+        assert_eq!(read_declined(&file, "1.0.0"), None, "no file: nothing was declined");
+        write_declined(&file, Some("1.1.0"));
+        assert_eq!(read_declined(&file, "1.0.0"), Some("1.1.0".into()));
+        assert_eq!(read_declined(&file, "1.0.17"), Some("1.1.0".into()));
+        assert_eq!(read_declined(&file, "1.1.0"), None, "that version runs now: the record means nothing");
+        assert_eq!(read_declined(&file, "1.2.0"), None);
+        write_declined(&file, Some(" v1.2.0\n"));
+        assert_eq!(read_declined(&file, "1.0.0"), Some("1.2.0".into()));
+        // anything that is not a plain version is never written, and a damaged file reads as nothing
+        write_declined(&file, Some("1.3.0\"; rm"));
+        assert!(!file.exists(), "a bad value clears the record instead of being stored");
+        std::fs::write(&file, "<html>").unwrap();
+        assert_eq!(read_declined(&file, "1.0.0"), None);
+        std::fs::write(&file, "9".repeat(40)).unwrap();
+        assert_eq!(read_declined(&file, "1.0.0"), None);
+        // "Update" pressed after all: forgotten
+        write_declined(&file, Some("1.1.0"));
+        write_declined(&file, None);
+        assert!(!file.exists());
+        write_declined(&file, None); // nothing to forget: no error
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_new_version_that_keeps_dying_is_rolled_back_and_skipped() {

@@ -146,9 +146,9 @@ impl Engine {
                 if pct >= cfg.disk_pct as f64 && self.disk_fired.insert(name.clone()) {
                     let free = gb(d.total.saturating_sub(d.used));
                     if tr {
-                        alert("Disk dolmak üzere".into(), format!("{name} %{pct:.0} dolu, {free} boş kaldı."));
+                        alert("Disk Dolmak Üzere".into(), format!("{name} %{pct:.0} dolu, {free} boş kaldı."));
                     } else {
-                        alert("Drive almost full".into(), format!("{name} is {pct:.0}% full, {free} free."));
+                        alert("Drive Almost Full".into(), format!("{name} is {pct:.0}% full, {free} free."));
                     }
                 } else if pct < cfg.disk_pct as f64 - 2.0 {
                     self.disk_fired.remove(&name);
@@ -166,12 +166,12 @@ impl Engine {
                     let (used, limit) = (gb(m.commit_used), gb(m.commit_limit));
                     if tr {
                         alert(
-                            "Bellek sınıra yaklaştı".into(),
+                            "Bellek Sınıra Yaklaştı".into(),
                             format!("Ayrılan bellek %{pct:.0} ({used} / {limit}). Sınıra gelince programlar yeni bellek alamaz."),
                         );
                     } else {
                         alert(
-                            "Memory near its limit".into(),
+                            "Memory Near Its Limit".into(),
                             format!("Committed memory is at {pct:.0}% ({used} / {limit}). At the limit programs can't get more."),
                         );
                     }
@@ -197,9 +197,9 @@ impl Engine {
                     let since = *self.hot_since.entry(key.clone()).or_insert(now);
                     if now.duration_since(since) >= SUSTAIN && self.hot_fired.insert(key) {
                         if tr {
-                            alert(format!("{what} ısındı"), format!("{v:.0} °C (30 saniyedir {line:.0} °C'nin üstünde)."));
+                            alert(format!("{what} Isındı"), format!("{v:.0} °C (30 saniyedir {line:.0} °C'nin üstünde)."));
                         } else {
-                            alert(format!("{what} is running hot"), format!("{v:.0} °C (above {line:.0} °C for 30 seconds)."));
+                            alert(format!("{what} Is Running Hot"), format!("{v:.0} °C (above {line:.0} °C for 30 seconds)."));
                         }
                     }
                 } else {
@@ -216,9 +216,9 @@ impl Engine {
                 if t >= line && self.drive_hot_fired.insert(h.index) {
                     let model = drive_model(drives, h.index, tr);
                     if tr {
-                        alert("Disk ısındı".into(), format!("{model}: {t} °C (diskin uyarı sınırı {line} °C)."));
+                        alert("Disk Isındı".into(), format!("{model}: {t} °C (diskin uyarı sınırı {line} °C)."));
                     } else {
-                        alert("Drive is running hot".into(), format!("{model}: {t} °C (its warning temperature is {line} °C)."));
+                        alert("Drive Is Running Hot".into(), format!("{model}: {t} °C (its warning temperature is {line} °C)."));
                     }
                 } else if t < line - 3 {
                     self.drive_hot_fired.remove(&h.index);
@@ -257,7 +257,7 @@ impl Engine {
                         (None, true) => format!("{model}: {word}. Yedeklerinizi kontrol edin."),
                         (None, false) => format!("{model}: {word}. Check your backups."),
                     };
-                    alert(if tr { "Disk sağlığı kötüleşti".into() } else { "Drive health got worse".into() }, body);
+                    alert(if tr { "Disk Sağlığı Kötüleşti".into() } else { "Drive Health Got Worse".into() }, body);
                 }
                 if self.health_seen.get(&key).map(String::as_str) != Some(status) {
                     self.health_seen.insert(key, status.to_string());
@@ -281,7 +281,7 @@ impl Engine {
                     let app = name.trim_end_matches(".exe");
                     if tr {
                         alert(
-                            "Bir uygulama işlemciyi yiyor".into(),
+                            "İşlemciyi Yiyen Uygulama".into(),
                             format!(
                                 "{app} 5 dakikadır işlemcinin %{:.0}'{} kullanıyor.",
                                 v,
@@ -289,7 +289,7 @@ impl Engine {
                             ),
                         );
                     } else {
-                        alert("An app is hogging the CPU".into(), format!("{app} has used {v:.0}% of the CPU for 5 minutes."));
+                        alert("An App Hogging the CPU".into(), format!("{app} has used {v:.0}% of the CPU for 5 minutes."));
                     }
                 }
             }
@@ -362,9 +362,9 @@ fn drive_model(drives: &[DriveStatic], index: u32, tr: bool) -> String {
 /// The test notification behind the "Send a test" button.
 pub fn test_alert(lang: &str) -> Alert {
     if lang == "en" {
-        Alert { title: "PulseTray alerts".into(), body: "Alerts will look like this.".into() }
+        Alert { title: "Test Notification".into(), body: "Alerts will look like this.".into() }
     } else {
-        Alert { title: "PulseTray uyarıları".into(), body: "Uyarılar böyle görünecek.".into() }
+        Alert { title: "Deneme Bildirimi".into(), body: "Uyarılar böyle görünecek.".into() }
     }
 }
 
@@ -406,7 +406,7 @@ mod tests {
         m.disks = vec![drive("C:\\", 1700, 1863), drive("F:\\", 600, 931)];
         let a = e.check(&cfg, &m, &[], t);
         assert_eq!(a.len(), 1, "{a:?}");
-        assert_eq!(a[0].title, "Disk dolmak üzere");
+        assert_eq!(a[0].title, "Disk Dolmak Üzere");
         assert!(a[0].body.starts_with("C: %91 dolu"), "{}", a[0].body);
         let mut nearly = base();
         nearly.disks = vec![DiskInfo { mount: "E:\\".into(), total: 1000 * GIB, used: 997 * GIB, ..Default::default() }];
@@ -435,7 +435,7 @@ mod tests {
         assert!(e.check(&cfg, &m, &[], t).is_empty(), "not yet");
         let a = e.check(&cfg, &m, &[], t + Duration::from_secs(31));
         let titles: Vec<&str> = a.iter().map(|x| x.title.as_str()).collect();
-        assert_eq!(titles, ["Bellek sınıra yaklaştı", "NVIDIA GeForce RTX 4070 ısındı"]);
+        assert_eq!(titles, ["Bellek Sınıra Yaklaştı", "NVIDIA GeForce RTX 4070 Isındı"]);
         assert!(e.check(&cfg, &m, &[], t + Duration::from_secs(60)).is_empty(), "once");
         // a missing reading doesn't re-arm the GPU, a cool one does
         m.gpus[0].sensors.temp_c = None;
@@ -519,7 +519,7 @@ mod tests {
         assert!(e.check(&cfg, &m, &[], t + Duration::from_secs(200)).is_empty());
         let a = e.check(&cfg, &m, &[], t + Duration::from_secs(301));
         assert_eq!(a, vec![Alert {
-            title: "Bir uygulama işlemciyi yiyor".into(),
+            title: "İşlemciyi Yiyen Uygulama".into(),
             body: "vmmem 5 dakikadır işlemcinin %78'ini kullanıyor.".into()
         }]);
         assert!(e.check(&cfg, &m, &[], t + Duration::from_secs(900)).is_empty(), "once while it keeps going");
@@ -538,12 +538,24 @@ mod tests {
     }
 
     #[test]
+    fn a_notification_is_titled_with_the_event_not_with_the_app() {
+        for lang in ["tr", "en"] {
+            let a = test_alert(lang);
+            assert!(!a.title.contains("PulseTray"), "{}", a.title);
+            // Title Case: every word starts with a capital
+            assert!(a.title.split(' ').all(|w| w.chars().next().is_some_and(char::is_uppercase)), "{}", a.title);
+        }
+        assert_eq!(test_alert("tr").title, "Deneme Bildirimi");
+        assert_eq!(test_alert("en").title, "Test Notification");
+    }
+
+    #[test]
     fn english_texts() {
         let cfg = AlertConfig { lang: "en".into(), ..all_on() };
         let mut m = base();
         m.disks = vec![drive("D:\\", 950, 1000)];
         let a = Engine::default().check(&cfg, &m, &[], Instant::now());
-        assert_eq!(a[0].title, "Drive almost full");
+        assert_eq!(a[0].title, "Drive Almost Full");
         assert!(a[0].body.starts_with("D: is 95% full"), "{}", a[0].body);
     }
 }

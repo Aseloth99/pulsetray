@@ -1,7 +1,7 @@
 //! Where an update stands: which version is on offer, what is happening to it (nothing / downloading / downloaded /
 //! installing / failed) and whether anybody wants it installed right now.
 //!
-//! The daily check, the background download of the automatic mode, the popup's update screen and the tray menu all
+//! The periodic check, the background download of the automatic mode, the popup's update screen and the tray menu all
 //! look at (and press buttons on) this one machine, so there is exactly one download at a time: an automatic download
 //! that is running is joined by the user's "Update" press instead of being started a second time. No windows, no
 //! network and no clock in here, which is what makes the rules testable (see the tests); lib.rs runs the worker
@@ -35,6 +35,8 @@ pub enum Start {
     /// Already installing.
     Installing,
     NoOffer,
+    /// The user said "Later" to this very version: the automatic mode leaves it alone (only the button installs it).
+    Declined,
 }
 
 /// What the worker should do next.
@@ -74,6 +76,19 @@ struct Inner {
     install_now: bool,
     /// The user stopped the download, but the worker has not noticed yet (it may sit in a stalled read).
     cancelling: bool,
+    /// The version the user said "Later" to (lib.rs keeps it in a file, so it survives a restart). The automatic mode
+    /// skips exactly this version; a newer one is handled as usual again, and "Update" always works.
+    declined: Option<String>,
+}
+
+impl Inner {
+    /// The offer is the version the user put off (a mandatory update can't be put off).
+    fn offer_declined(&self) -> bool {
+        match (&self.offer, &self.declined) {
+            (Some(o), Some(d)) => !o.mandatory && o.version == *d,
+            _ => false,
+        }
+    }
 }
 
 pub struct UpdateState {
@@ -109,6 +124,45 @@ impl UpdateState {
 
     pub fn phase(&self) -> Phase {
         self.lock().phase.clone()
+    }
+
+    /// What an earlier run remembered (None / an empty text = nothing).
+    pub fn set_declined(&self, version: Option<String>) {
+        self.lock().declined = version.filter(|v| !v.is_empty());
+    }
+
+    #[cfg(test)]
+    pub fn declined(&self) -> Option<String> {
+        self.lock().declined.clone()
+    }
+
+    /// Is this the version the user put off? (A mandatory update can't be put off.)
+    pub fn is_declined(&self, version: &str, mandatory: bool) -> bool {
+        !mandatory && self.lock().declined.as_deref() == Some(version)
+    }
+
+    /// "Later" on the update screen: the offered version is remembered, and an automatic job that is downloading it or
+    /// waiting to install it stops (the pill and the menu entry stay; a package that is already here is kept for
+    /// the button). Returns the version when this is news (to be saved and reported once), None otherwise: nothing on
+    /// offer, a mandatory update, an install that is already running, or the same version put off again.
+    pub fn decline(&self) -> Option<String> {
+        let mut g = self.lock();
+        let offer = g.offer.as_ref()?;
+        if offer.mandatory || g.phase == Phase::Installing {
+            return None;
+        }
+        let version = offer.version.clone();
+        g.install_now = false;
+        if g.phase == Phase::Downloading {
+            g.cancelling = true;
+            g.phase = Phase::Idle;
+            self.cancel.store(true, Ordering::SeqCst);
+        }
+        if g.declined.as_deref() == Some(version.as_str()) {
+            return None;
+        }
+        g.declined = Some(version.clone());
+        Some(version)
     }
 
     /// The flag the download polls.
@@ -151,12 +205,17 @@ impl UpdateState {
             }
             g.cancelling = false;
             g.install_now = true;
+            g.declined = None;
             g.phase = Phase::Downloading;
             self.cancel.store(false, Ordering::SeqCst);
             return Start::Joined;
         }
         if manual {
             g.install_now = true;
+            // The button takes a "Later" back.
+            g.declined = None;
+        } else if g.offer_declined() {
+            return Start::Declined;
         }
         if g.job {
             return Start::Joined;
@@ -172,6 +231,10 @@ impl UpdateState {
     /// The worker asks what to do. `quiet` = a good moment for an automatic install (popup closed, no test running).
     pub fn next_step(&self, quiet: bool) -> Step {
         let g = self.lock();
+        // Put off by the user: an automatic job has nothing to do with this version any more.
+        if !g.install_now && !g.cancelling && g.offer_declined() {
+            return Step::Stop;
+        }
         match (&g.offer, &g.pkg) {
             (None, _) => Step::Stop,
             (Some(o), Some(p)) if p.version == o.version => {
@@ -541,6 +604,88 @@ mod tests {
         assert!(s.set_offer(Some(again)), "the notes changed, the UI is told");
         assert_eq!(s.phase(), Phase::Downloading);
         assert_eq!(s.start(true), Start::Joined);
+    }
+
+    #[test]
+    fn later_stops_the_automatic_install_of_exactly_that_version() {
+        // the automatic mode has the package and waits for a quiet moment
+        let s = with_offer("1.1.0");
+        assert_eq!(s.start(false), Start::Spawn);
+        s.begin_download();
+        let p = pkg("1.1.0", "later");
+        let path = p.path.clone();
+        assert_eq!(s.finish_download(Ok(p)), Outcome::Ready);
+        assert_eq!(s.next_step(false), Step::Wait);
+        // "Later"
+        assert_eq!(s.decline(), Some("1.1.0".into()));
+        assert_eq!(s.declined(), Some("1.1.0".into()));
+        assert!(s.is_declined("1.1.0", false));
+        assert!(!s.is_declined("1.1.0", true), "a mandatory update can't be put off");
+        assert!(!s.is_declined("1.2.0", false));
+        assert_eq!(s.next_step(true), Step::Stop, "popup closed: still no install");
+        s.end_job();
+        assert_eq!(s.phase(), Phase::Idle);
+        assert!(s.offer().is_some(), "the pill and the menu entry stay");
+        // the next checks offer the same version: nothing starts
+        assert!(!s.set_offer(Some(offer("1.1.0"))));
+        assert_eq!(s.start(false), Start::Declined);
+        assert_eq!(s.phase(), Phase::Idle);
+        assert_eq!(s.decline(), None, "putting the same version off again is not news");
+        // the button still works, with the package that is already here
+        assert!(path.exists());
+        assert_eq!(s.start(true), Start::Spawn);
+        assert_eq!(s.declined(), None, "the button takes the Later back");
+        assert_eq!(s.phase(), Phase::Ready);
+        assert_eq!(s.next_step(false), Step::Install);
+        discard(s.begin_install());
+    }
+
+    #[test]
+    fn a_newer_version_than_the_declined_one_installs_by_itself_again() {
+        let s = with_offer("1.1.0");
+        assert_eq!(s.decline(), Some("1.1.0".into()));
+        assert_eq!(s.start(false), Start::Declined);
+        assert!(s.set_offer(Some(offer("1.2.0"))));
+        assert_eq!(s.start(false), Start::Spawn);
+        assert_eq!(s.next_step(true), Step::Download);
+        assert_eq!(s.begin_download().unwrap().version, "1.2.0");
+        assert_eq!(s.finish_download(Ok(pkg("1.2.0", "newer"))), Outcome::Ready);
+        assert_eq!(s.next_step(true), Step::Install);
+        discard(s.begin_install());
+    }
+
+    #[test]
+    fn later_during_an_automatic_download_stops_it() {
+        let s = with_offer("1.1.0");
+        assert_eq!(s.start(false), Start::Spawn);
+        s.begin_download();
+        assert_eq!(s.decline(), Some("1.1.0".into()));
+        assert!(s.cancel_flag().load(Ordering::SeqCst), "the download is told");
+        assert_eq!(s.phase(), Phase::Idle);
+        assert_eq!(s.finish_download(Err(UpdErr::Cancelled)), Outcome::Cancelled);
+        assert_eq!(s.start(false), Start::Declined);
+        assert_eq!(s.start(true), Start::Spawn, "Update still downloads it");
+        assert_eq!(s.next_step(false), Step::Download);
+    }
+
+    #[test]
+    fn what_was_declined_in_an_earlier_run_is_respected_and_mandatory_updates_are_not_held() {
+        let s = UpdateState::new();
+        s.set_declined(Some("1.1.0".into()));
+        s.set_offer(Some(offer("1.1.0")));
+        assert_eq!(s.start(false), Start::Declined);
+        // the server makes that version mandatory: it goes on its own after all
+        let mut must = offer("1.1.0");
+        must.mandatory = true;
+        s.set_offer(Some(must));
+        assert_eq!(s.decline(), None, "no Later for a mandatory update");
+        assert_eq!(s.start(false), Start::Spawn);
+        assert_eq!(s.next_step(true), Step::Download);
+        // nothing on offer: nothing to put off; an empty record means nothing
+        let s = UpdateState::new();
+        assert_eq!(s.decline(), None);
+        s.set_declined(Some(String::new()));
+        assert_eq!(s.declined(), None);
     }
 
     #[test]

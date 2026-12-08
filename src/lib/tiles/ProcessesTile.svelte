@@ -10,7 +10,7 @@
   import Tile from "../Tile.svelte";
   import Icon from "../Icon.svelte";
   import { ms } from "../motion.svelte";
-  import { lower, tr } from "../tr";
+  import { lower, tr, pcText } from "../tr";
   import { bytes, rate } from "../format";
   import type { Key } from "../i18n";
   import type { Metrics, Proc } from "../metrics.svelte";
@@ -18,8 +18,21 @@
   import { caps } from "../caps.svelte";
   import { settings } from "../settings.svelte";
   import { tip } from "../tipstate.svelte";
+  import { findGpu, gpuKey, gpuLabels, primaryGpu, procsOn } from "../gpus";
+  import {
+    PRIORITIES,
+    SORTS,
+    coresForApply,
+    fallbackSort,
+    priorityKey,
+    resultKey,
+    toggleCoreIndex,
+    visibleSorts,
+    type ControlInfo,
+    type ControlResult,
+    type Sort,
+  } from "../proccontrol";
 
-  type Sort = "cpu" | "mem" | "disk" | "gpu";
   let {
     m,
     adv,
@@ -34,7 +47,6 @@
   } = $props();
   // Settings > Modules > Customize (advanced view): opening tab, list length, rows and the header badge.
   const show = (row: string) => !adv || settings.shown("processes", row);
-  const SORTS: Sort[] = ["cpu", "mem", "disk", "gpu"];
   function openingTab(): Sort {
     if (!adv) return "cpu";
     const pick = settings.pickOf("processes", "tab");
@@ -69,6 +81,14 @@
     ["disk", "sortDisk"],
     ["gpu", "sortGpu"],
   ];
+  // Disk monitoring is a setting (default on). Off: the Disk sort tab disappears and the list never sorts by disk.
+  const diskOn = $derived(settings.diskMonitor);
+  const visible = $derived(visibleSorts(diskOn));
+  const shownTabs = $derived(tabs.filter(([id]) => visible.includes(id)));
+  $effect(() => {
+    const next = fallbackSort(sort, diskOn);
+    if (next !== sort) sort = next;
+  });
   const value = (p: Proc): number => ({ cpu: p.cpu, mem: p.mem, disk: p.disk, gpu: p.gpu })[sort];
   const amount = (p: Proc): string => {
     switch (sort) {
@@ -77,11 +97,28 @@
       case "disk":
         return rate(p.disk);
       default:
-        return `${value(p).toFixed(1)}%`;
+        return pcText(value(p).toFixed(1));
     }
   };
+  // Several GPUs: the GPU tab gets a tab per card (like the GPU tile's), listing the apps by their load on that card
+  // alone. The card is kept in the settings by name (`gpuKey`: its LUID is new after every restart); one that is gone
+  // falls back to the main GPU. Without the tab bar there is no way to pick one, so the list stays the all-GPU one.
+  const gpuSel = $derived(
+    sort === "gpu" && show("tabs") && m.gpus.length > 1 ? (findGpu(m.gpus, settings.procGpu) ?? primaryGpu(m.gpus)) : undefined,
+  );
+  const gpuTabLabels = $derived(gpuLabels(m.gpus));
+  function chooseGpu(luid: string) {
+    closeMenu();
+    const key = gpuKey(m.gpus, luid);
+    if (settings.procGpu !== key) {
+      settings.procGpu = key;
+      settings.save();
+    }
+  }
+  /** The chosen card's own list; undefined until the backend has measured it (then "no data yet", as at start). */
+  const gpuList = $derived(gpuSel && procsOn(m.topGpuByAdapter, gpuSel.luid));
   const list = $derived(
-    { cpu: m.topCpu, mem: m.topMem, disk: m.topDisk, gpu: m.topGpu }[sort] ?? [],
+    gpuSel ? (gpuList ?? []) : ({ cpu: m.topCpu, mem: m.topMem, disk: m.topDisk, gpu: m.topGpu }[sort] ?? []),
   );
   /** A fixed list length (Customize) shows exactly that many and doesn't fill the column's spare room. */
   const fixed = $derived(adv ? Number(settings.pickOf("processes", "length")) || 0 : 0);
@@ -96,8 +133,28 @@
 
   $effect(() => apps.request(rows));
 
-  // ---- right-click menu: open the file location, end the app (asks once more first)
-  type Menu = { name: string; pids: number[]; count: number; x: number; y: number; confirm: boolean; msg: string; bad: boolean };
+  // ---- right-click menu: open the file location, set priority / CPU cores, end the app (asks once more first)
+  type Sub = "priority" | "cores";
+  type Menu = {
+    name: string;
+    pids: number[];
+    count: number;
+    x: number;
+    y: number;
+    confirm: boolean;
+    msg: string;
+    bad: boolean;
+    /** Which submenu is open (priority or the core picker), or none. */
+    sub: Sub | null;
+    /** The backend's reading, once it arrives (null while loading or when it couldn't be read). */
+    info: ControlInfo | null;
+    /** The cores chosen in the picker (by index); edited locally, applied on "Apply". */
+    sel: number[];
+  };
+  const prioLabel = (id: string | null): string => {
+    const key = priorityKey(id);
+    return key ? tr(key) : "";
+  };
   let menu = $state<Menu | null>(null);
   let menuEl = $state<HTMLElement>();
   let menuW = $state(0);
@@ -114,11 +171,58 @@
   function openMenu(e: MouseEvent, p: Proc) {
     e.preventDefault();
     clearTimeout(closeTimer);
-    menu = { name: p.name, pids: [...p.pids], count: p.count, x: e.clientX, y: e.clientY, confirm: false, msg: "", bad: false };
+    const pids = [...p.pids];
+    menu = { name: p.name, pids, count: p.count, x: e.clientX, y: e.clientY, confirm: false, msg: "", bad: false, sub: null, info: null, sel: [] };
+    // Read the current priority / cores so the submenus can show them. The pids array identity survives the
+    // spreads below, so a stale answer for a menu that has since been replaced is dropped.
+    invoke<ControlInfo>("proc_control_info", { name: p.name, pids })
+      .then((info) => {
+        if (menu?.pids === pids) menu = { ...menu, info, sel: info.cores.filter((c) => c.on).map((c) => c.index) };
+      })
+      .catch(() => {});
   }
   function closeMenu() {
     clearTimeout(closeTimer);
     menu = null;
+  }
+  // ---- priority / CPU cores
+  function openSub(sub: Sub) {
+    if (!menu) return;
+    menu = { ...menu, sub, sel: menu.info ? menu.info.cores.filter((c) => c.on).map((c) => c.index) : [] };
+  }
+  function back() {
+    if (menu) menu = { ...menu, sub: null, confirm: false };
+  }
+  function finish(target: Menu, r: ControlResult) {
+    if (menu?.pids !== target.pids) return;
+    const { key, bad } = resultKey(r);
+    menu = { ...target, sub: null, confirm: false, msg: tr(key), bad };
+    closeTimer = setTimeout(closeMenu, 1600);
+  }
+  async function setPriority(id: string) {
+    if (!menu) return;
+    const target = menu;
+    const r = await invoke<ControlResult>("set_proc_priority", { name: target.name, pids: target.pids, priority: id }).catch(
+      () => ({ done: 0, denied: 0, failed: target.pids.length, own: 0 }),
+    );
+    finish(target, r);
+  }
+  function toggleCore(index: number) {
+    if (!menu) return;
+    menu = { ...menu, sel: toggleCoreIndex(menu.sel, index) };
+  }
+  function allCores() {
+    if (menu) menu = { ...menu, sel: [] }; // an empty selection means "all cores" on the backend
+  }
+  async function applyCores() {
+    if (!menu) return;
+    const target = menu;
+    // A selection of every core is sent as "all cores" (empty): the backend resets to the full mask.
+    const cores = coresForApply(target.sel, target.info?.cores.length ?? 0);
+    const r = await invoke<ControlResult>("set_proc_affinity", { name: target.name, pids: target.pids, cores }).catch(
+      () => ({ done: 0, denied: 0, failed: target.pids.length, own: 0 }),
+    );
+    finish(target, r);
   }
   async function reveal() {
     if (!menu) return;
@@ -190,16 +294,26 @@
 >
   {#if show("tabs")}
     <div class="seg">
-      {#each tabs as [id, key] (id)}
+      {#each shownTabs as [id, key] (id)}
         <button class:on={sort === id} onclick={() => choose(id)}>{tr(key)}</button>
       {/each}
     </div>
+    {#if gpuSel}
+      <div class="seg gpus">
+        {#each m.gpus as g, i (g.luid)}
+          <button class:on={g.luid === gpuSel.luid} use:tip={g.name} onclick={() => chooseGpu(g.luid)}>
+            {gpuTabLabels[i]}
+          </button>
+        {/each}
+      </div>
+    {/if}
   {:else}
     <!-- no tab bar: still say what the list is sorted by (CPU and GPU both read "12.3%") -->
     <p class="sub">{tr("sortedBy")}: {tr(tabs.find(([id]) => id === sort)?.[1] ?? "sortCpu")}</p>
   {/if}
   {#if rows.length === 0}
-    <p class="sub">{tr("noData")}</p>
+    <!-- a card the apps leave alone (an idle iGPU) is not "no data yet" -->
+    <p class="sub">{tr(gpuList ? "gpuNoApps" : "noData")}</p>
   {:else}
     {#each rows as p, i (p.name)}
       {@const info = apps.info[p.name]}
@@ -242,10 +356,60 @@
     <p class="who">{clean(menu.name)}{#if menu.count > 1}&nbsp;<em>×{menu.count}</em>{/if}</p>
     {#if menu.msg}
       <p class="msg" class:bad={menu.bad}>{menu.msg}</p>
+    {:else if menu.sub === "priority"}
+      <button role="menuitem" class="back" onclick={back}>
+        <Icon name="back" size={14} />
+        {tr("appPriority")}
+      </button>
+      {#each PRIORITIES as [id, key] (id)}
+        <button role="menuitemradio" aria-checked={menu.info?.priority === id} class="pick" onclick={() => setPriority(id)}>
+          <span class="dot" class:on={menu.info?.priority === id}></span>
+          {tr(key)}
+        </button>
+      {/each}
+    {:else if menu.sub === "cores"}
+      <button role="menuitem" class="back" onclick={back}>
+        <Icon name="back" size={14} />
+        {tr("appCores")}
+      </button>
+      {#if menu.info && menu.info.cores.length}
+        <div class="cores" role="group">
+          {#each menu.info.cores as c (c.index)}
+            <button
+              type="button"
+              class="core"
+              class:on={menu.sel.includes(c.index)}
+              aria-pressed={menu.sel.includes(c.index)}
+              use:tip={tr("coreNum").replace("{n}", String(c.index))}
+              onclick={() => toggleCore(c.index)}
+            >
+              {c.index}
+            </button>
+          {/each}
+        </div>
+        {#if menu.info.multiGroup}<p class="note">{tr("coresGroupNote")}</p>{/if}
+        <div class="corebtns">
+          <button type="button" class="ghost" onclick={allCores}>{tr("coresAll")}</button>
+          <button type="button" class="apply" onclick={applyCores}>{tr("coresApply")}</button>
+        </div>
+      {:else}
+        <p class="msg bad">{tr("ctrlUnavailable")}</p>
+      {/if}
     {:else}
       <button role="menuitem" disabled={apps.info[menu.name] != null && !apps.info[menu.name].path} onclick={reveal}>
         <Icon name="folder" size={14} />
         {tr("appReveal")}
+      </button>
+      <button role="menuitem" class="sub" onclick={() => openSub("priority")}>
+        <Icon name="bolt" size={14} />
+        <span class="lbl">{tr("appPriority")}</span>
+        {#if menu.info?.priority}<em>{prioLabel(menu.info.priority)}</em>{/if}
+        <Icon name="next" size={12} />
+      </button>
+      <button role="menuitem" class="sub" onclick={() => openSub("cores")}>
+        <Icon name="cpu" size={14} />
+        <span class="lbl">{tr("appCores")}</span>
+        <Icon name="next" size={12} />
       </button>
       <button role="menuitem" class="danger" class:confirm={menu.confirm} onclick={endTask}>
         <Icon name="x" size={14} />
@@ -280,6 +444,20 @@
     box-shadow: var(--raised-sm);
     color: var(--text);
     font-weight: 600;
+  }
+  /* the GPU tile's card tabs: as wide as the names, wrapping when they don't fit */
+  .seg.gpus {
+    flex-wrap: wrap;
+    align-self: flex-start;
+    max-width: 100%;
+  }
+  .seg.gpus button {
+    flex: none;
+    padding: 3px 9px;
+    font-size: 11px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .row {
     display: flex;
@@ -402,5 +580,88 @@
   }
   .msg.bad {
     color: var(--bad-text);
+  }
+  /* a row that opens a submenu: icon, label, the current value, a chevron */
+  .ctx button.sub .lbl {
+    flex: 1;
+  }
+  .ctx button.sub em {
+    font-style: normal;
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+  .ctx button.sub :global(svg):last-child {
+    color: var(--muted);
+  }
+  .ctx button.back {
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .ctx button.back :global(svg) {
+    color: var(--muted);
+  }
+  /* priority: a radio-style dot shows the current one */
+  .dot {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    box-shadow: var(--inset-sm);
+  }
+  .dot.on {
+    background: var(--cpu);
+    box-shadow: none;
+  }
+  /* cores: a wrapping grid of small toggles, scrollable when there are many */
+  .cores {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px 2px;
+    max-height: 168px;
+    overflow-y: auto;
+  }
+  .core {
+    min-width: 26px;
+    padding: 4px 5px;
+    border-radius: 7px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    box-shadow: var(--inset-sm);
+    cursor: pointer;
+    text-align: center;
+  }
+  .core.on {
+    color: var(--text);
+    background: color-mix(in srgb, var(--cpu) 26%, transparent);
+    box-shadow: var(--raised-sm);
+  }
+  .note {
+    padding: 2px 8px 0;
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+  .corebtns {
+    display: flex;
+    gap: 6px;
+    padding: 6px 2px 2px;
+  }
+  .corebtns button {
+    flex: 1;
+    justify-content: center;
+    padding: 6px 8px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .corebtns .ghost {
+    color: var(--muted);
+    box-shadow: var(--inset-sm);
+  }
+  .corebtns .apply {
+    color: var(--text);
+    box-shadow: var(--raised-sm);
   }
 </style>

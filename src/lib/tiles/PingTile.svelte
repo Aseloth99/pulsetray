@@ -3,7 +3,7 @@
   import Tile from "../Tile.svelte";
   import Spark from "../Spark.svelte";
   import Icon from "../Icon.svelte";
-  import { lower, tr } from "../tr";
+  import { lower, tr, pcText } from "../tr";
   import { clock, mmss } from "../format";
   import { caps } from "../caps.svelte";
   import { settings } from "../settings.svelte";
@@ -130,7 +130,7 @@
     const tone = (v: number, warn: number, bad: number) => (v < warn ? "ok" : v < bad ? "warn" : "bad");
     if (kind === "loss") {
       const v = mean(measured.map((r) => r.loss)) ?? 0;
-      return { text: `${lower(tr("loss"))} ${v.toFixed(0)}%`, tone: v === 0 ? "ok" : v < 5 ? "warn" : "bad" };
+      return { text: `${lower(tr("loss"))} ${pcText(v.toFixed(0))}`, tone: v === 0 ? "ok" : v < 5 ? "warn" : "bad" };
     }
     if (kind === "jitter") {
       const v = mean(measured.map((r) => r.jitter));
@@ -232,7 +232,7 @@
           <span><i>{tr("min")}</i>{ms(r.min)}</span>
           <span><i>{tr("max")}</i>{ms(r.max)}</span>
           <span><i>{tr("jitter")}</i>{ms(r.jitter)}</span>
-          <span><i>{tr("loss")}</i>{r.loss.toFixed(0)}%</span>
+          <span><i>{tr("loss")}</i>{pcText(r.loss.toFixed(0))}</span>
         </div>
       {/if}
       {#if adv && hasData && show("ip") && r.ip && r.target !== "gateway" && r.ip !== r.target}

@@ -3,6 +3,7 @@ mod alerts;
 mod autostart;
 mod battery;
 mod batteryreport;
+mod control;
 mod diskhealth;
 mod extsensors;
 mod fps;
@@ -11,6 +12,8 @@ mod gpusensors;
 mod hardware;
 mod history;
 mod hud;
+mod lhm;
+mod lhmsetup;
 mod metrics;
 mod pdh;
 mod ping;
@@ -86,7 +89,7 @@ struct AppState {
     /// "Install updates automatically" setting, pushed from the UI (default on): download in the background and
     /// install at a quiet moment. Off = an update is only offered (pill, tray menu, update screen).
     auto_update: AtomicBool,
-    /// "Check for Updates Automatically" setting, pushed from the UI (default on): off = no daily background check, and
+    /// "Check for Updates Automatically" setting, pushed from the UI (default on): off = no periodic background check, and
     /// the automatic install (above) waits for the check too. The manual "Check" always works.
     auto_check: AtomicBool,
     /// UI language ("tr" / "en"), pushed from the UI; picks the announcement text.
@@ -94,8 +97,10 @@ struct AppState {
     /// Latest announcement from the server (the UI asks for it when it loads and also gets an event).
     notice: Mutex<Option<remote_notice::Notice>>,
     /// The update on offer and what is happening to it (updatestate.rs): one download at a time, shared by the
-    /// daily check, the automatic mode, the update screen and the tray menu.
+    /// periodic check, the automatic mode, the update screen and the tray menu.
     update: updatestate::UpdateState,
+    /// Where the version the user said "Later" to is remembered (updater::DECLINED_FILE in the data folder).
+    declined_file: Option<PathBuf>,
     /// Started by an update (`--updated <old version>`): the "PulseTray was updated" notification is still to come.
     updated_from: Mutex<Option<String>>,
     /// Pinned popup: stays open when it loses focus and can be dragged.
@@ -204,10 +209,88 @@ fn end_app(name: String, pids: Vec<u32>) -> apps::EndResult {
     apps::end(&name, &pids)
 }
 
+/// The app list's menu: the current priority and CPU-core selection of the selected app (read from its first
+/// process that can be opened).
+#[tauri::command]
+fn proc_control_info(name: String, pids: Vec<u32>) -> control::ControlInfo {
+    control::info(&name, &pids)
+}
+
+/// "Set priority" in the app list's menu: Low / Below normal / Normal / Above normal / High. REALTIME is never
+/// offered. Elevated / protected processes come back as "denied" (needs admin); nothing ever panics.
+#[tauri::command]
+fn set_proc_priority(name: String, pids: Vec<u32>, priority: String) -> control::ControlResult {
+    control::set_priority(&name, &pids, &priority)
+}
+
+/// "Set CPU cores" in the app list's menu: `cores` is the chosen logical processors (by index); an empty list
+/// means all cores.
+#[tauri::command]
+fn set_proc_affinity(name: String, pids: Vec<u32>, cores: Vec<u32>) -> control::ControlResult {
+    control::set_affinity(&name, &pids, &cores)
+}
+
 /// Tray icon: "logo" or a live "cpu" / "gpu" / "ram" number (Settings > Appearance).
 #[tauri::command]
 fn set_tray_icon(state: AppStateRef<'_>, mode: String) {
     state.tray_mode.store(trayicon::Mode::parse(&mode).as_u8(), Ordering::Relaxed);
+}
+
+/// Settings > General > "Temperature and Fan Sensors": read them from LibreHardwareMonitor while it runs (lhm.rs).
+/// The host is always this PC; only the port is a setting (anything that is no port is the default one). Off: its
+/// thread ends.
+#[tauri::command]
+fn set_sensors(enabled: bool, port: u32) {
+    lhm::configure(enabled, sensor_port(port));
+}
+
+fn sensor_port(port: u32) -> u16 {
+    u16::try_from(port).ok().filter(|p| *p != 0).unwrap_or(lhm::DEFAULT_PORT)
+}
+
+/// What switching "Temperature and Fan Sensors" on finds (lhmsetup.rs): LibreHardwareMonitor "reachable" (just
+/// read), "installed" (offer to start it) or "missing" (offer to download and set it up).
+#[tauri::command]
+async fn sensors_state(port: u32) -> Result<lhmsetup::Setup, String> {
+    let port = sensor_port(port);
+    tauri::async_runtime::spawn_blocking(move || lhmsetup::state(port)).await.map_err(|e| e.to_string())
+}
+
+/// How long the popup stays open without focus while Windows shows its administrator prompt, and after it.
+const PROMPT_GUARD_MS: u64 = 10 * 60 * 1000;
+const PROMPT_SETTLE_MS: u64 = 1500;
+
+/// Windows' administrator prompt takes the focus away: the popup must not close for it, or the answer to what the
+/// user just asked for (started, declined, failed) would be shown to nobody.
+fn hold_popup_for_prompt(app: &AppHandle) -> impl Fn(bool) + Send + 'static {
+    let state = app.state::<Arc<AppState>>().inner().clone();
+    move |asking| {
+        let hold = if asking { PROMPT_GUARD_MS } else { PROMPT_SETTLE_MS };
+        state.blur_guard_until.store(now_ms() + hold, Ordering::Relaxed);
+    }
+}
+
+/// "Start" in Settings: the installed LibreHardwareMonitor, with administrator rights (Windows asks). An error is
+/// a short code the UI has a text for ("declined", "launch" ...).
+#[tauri::command]
+async fn sensors_start(app: AppHandle) -> Result<(), String> {
+    let hold = hold_popup_for_prompt(&app);
+    tauri::async_runtime::spawn_blocking(move || lhmsetup::start_installed(hold))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.code().to_string())
+}
+
+/// "Download and Set Up" in Settings, after the user confirmed it: the pinned release from GitHub, checked,
+/// unpacked, put in place and started (lhmsetup.rs). An error is a short code ("network", "checksum", "exists" ...).
+#[tauri::command]
+async fn sensors_install(app: AppHandle, port: u32) -> Result<(), String> {
+    let hold = hold_popup_for_prompt(&app);
+    let port = sensor_port(port);
+    tauri::async_runtime::spawn_blocking(move || lhmsetup::install(port, hold))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.code().to_string())
 }
 
 #[tauri::command]
@@ -1383,7 +1466,7 @@ fn set_hotkey_enabled(app: AppHandle, enabled: bool) -> bool {
 
 // ------------------------------------------------------------------ self-update
 //
-// Three separate things (updater.rs, updatestate.rs): the daily check only OFFERS an update (pill in the popup, entry
+// Three separate things (updater.rs, updatestate.rs): the periodic check only OFFERS an update (pill in the popup, entry
 // in the tray menu, the update screen); the download starts when the user presses "Update" or, with "Install updates
 // automatically" on, by itself in the background; the install replaces the exe and restarts the app quietly.
 
@@ -1436,14 +1519,31 @@ fn show_notice(app: &AppHandle, state: &AppState, lang: &str, raw: &Option<serde
 /// Does an offer download and install by itself? Only with "Install Updates Automatically" on AND "Check for Updates
 /// Automatically" on (the install is the second half of the check; the boxes are greyed out that way in Settings), or
 /// when the server calls the update mandatory. Never without a checksum to verify against: trusting the transport alone
-/// is not enough for a silent install.
-fn automatic_install(auto_check: bool, auto_update: bool, mandatory: bool, has_checksum: bool) -> bool {
-    ((auto_check && auto_update) || mandatory) && has_checksum
+/// is not enough for a silent install. And not the version the user said "Later" to (`declined`): that one waits for
+/// the "Update" button, unless it is mandatory.
+fn automatic_install(auto_check: bool, auto_update: bool, mandatory: bool, has_checksum: bool, declined: bool) -> bool {
+    ((auto_check && auto_update && !declined) || mandatory) && has_checksum
 }
 
-/// The daily background check: due when "Check for Updates Automatically" is on and a day has passed since the last one.
-fn daily_check_due(auto_check: bool, last: u64, now: u64) -> bool {
-    auto_check && now.saturating_sub(last) >= 24 * 3600
+/// How often the background check asks the server.
+const UPDATE_CHECK_EVERY: u64 = 4 * 3600;
+/// After a check that failed, the next try comes this much later (not at once, not a whole period later).
+const UPDATE_CHECK_RETRY: u64 = 3600;
+
+/// The periodic background check: due when "Check for Updates Automatically" is on and `UPDATE_CHECK_EVERY` has passed
+/// since the last one.
+fn periodic_check_due(auto_check: bool, last: u64, now: u64) -> bool {
+    auto_check && now.saturating_sub(last) >= UPDATE_CHECK_EVERY
+}
+
+/// What goes into the stamp file after a check: "now" for one that worked, and for a failed one a time that makes the
+/// next check due `UPDATE_CHECK_RETRY` from now.
+fn check_stamp(ok: bool, now: u64) -> u64 {
+    if ok {
+        now
+    } else {
+        now.saturating_sub(UPDATE_CHECK_EVERY - UPDATE_CHECK_RETRY)
+    }
 }
 
 /// The server's answer becomes the offer everybody sees (pill, tray menu, update screen). With the automatic mode on
@@ -1460,6 +1560,7 @@ fn apply_offer(app: &AppHandle, state: &AppState, offer: Option<updater::Offer>)
                 state.auto_update.load(Ordering::Relaxed),
                 o.mandatory,
                 o.sha256.is_some(),
+                state.update.is_declined(&o.version, o.mandatory),
             )
         });
     if state.update.set_offer(offer) {
@@ -1473,7 +1574,7 @@ fn apply_offer(app: &AppHandle, state: &AppState, offer: Option<updater::Offer>)
     version
 }
 
-/// One check at a time: a manual "Check" during the daily check would otherwise ask twice at once.
+/// One check at a time: a manual "Check" during the periodic check would otherwise ask twice at once.
 static UPDATE_CHECK: Mutex<()> = Mutex::new(());
 
 /// Asks the server (nothing is downloaded by this). Returns the offered version, None = up to date.
@@ -1579,9 +1680,31 @@ fn start_update(app: AppHandle, state: AppStateRef<'_>) -> Result<(), String> {
             spawn_update_job(app.clone());
         }
         updatestate::Start::Joined => emit_update_phase(&app),
-        updatestate::Start::Installing => {}
+        // (`Declined` only answers the automatic mode; the button never gets it.)
+        updatestate::Start::Installing | updatestate::Start::Declined => {}
+    }
+    // The button takes an earlier "Later" back.
+    if let Some(file) = &state.declined_file {
+        updater::write_declined(file, None);
     }
     Ok(())
+}
+
+/// "Later" on the update screen: the offered version is remembered (also across restarts) and is not installed by
+/// itself any more; a newer version is handled as usual again, and "Update" keeps working. Returns whether a version
+/// was newly put off.
+#[tauri::command]
+fn decline_update(app: AppHandle, state: AppStateRef<'_>) -> bool {
+    let declined = state.update.decline();
+    if let Some(version) = &declined {
+        if let Some(file) = &state.declined_file {
+            updater::write_declined(file, Some(version));
+        }
+        eprintln!("[updater] {version} put off by the user");
+    }
+    // An automatic download that was running for it has been stopped.
+    emit_update_phase(&app);
+    declined.is_some()
 }
 
 /// "Cancel" during the download.
@@ -1642,8 +1765,8 @@ async fn check_update_now(app: AppHandle) -> Result<String, String> {
     })
 }
 
-/// Once a day (checked hourly, so a laptop that was asleep catches up), silently, unless "Check for Updates
-/// Automatically" is off. This only asks: what happens to an offer is up to the automatic mode (the setting) or the user.
+/// Every four hours (`UPDATE_CHECK_EVERY`; looked at hourly, so a laptop that was asleep catches up), silently, unless
+/// "Check for Updates Automatically" is off. This only asks: what happens to an offer is up to the automatic mode (the setting) or the user.
 fn spawn_update_loop(app: AppHandle, state: Arc<AppState>, dir: Option<PathBuf>) {
     if cfg!(debug_assertions) {
         return;
@@ -1658,13 +1781,13 @@ fn spawn_update_loop(app: AppHandle, state: Arc<AppState>, dir: Option<PathBuf>)
                 .and_then(|t| t.trim().parse::<u64>().ok())
                 .unwrap_or(0);
             let now = updater::now_secs();
-            if daily_check_due(state.auto_check.load(Ordering::Relaxed), last, now) {
-                // Success records "now"; a failure retries in ~6 h instead of hammering the server.
+            if periodic_check_due(state.auto_check.load(Ordering::Relaxed), last, now) {
+                // Success records "now"; a failure retries in about an hour instead of hammering the server.
                 let record = match run_update_check(&app) {
-                    Ok(_) => now,
+                    Ok(_) => check_stamp(true, now),
                     Err(e) => {
                         eprintln!("[updater] {e}");
-                        now.saturating_sub(18 * 3600)
+                        check_stamp(false, now)
                     }
                 };
                 if let Some(p) = &stamp {
@@ -1709,17 +1832,25 @@ fn fmt_rate(b: f64) -> String {
     if i == 0 { format!("{:.0} {}", v, U[i]) } else { format!("{:.1} {}", v, U[i]) }
 }
 
-fn tooltip(m: &Metrics) -> String {
+/// A whole-number percentage the way the language writes it: "41%" in English, "%41" in Turkish (format.ts `percent`).
+fn fmt_percent(v: f64, lang: &str) -> String {
+    if lang == "tr" { format!("%{v:.0}") } else { format!("{v:.0}%") }
+}
+
+/// The tray icon's tooltip, in the app's language (the words of the popup's tiles: "İşlemci", "Pil").
+fn tooltip(m: &Metrics, lang: &str) -> String {
+    let tr = lang == "tr";
     let mem = if m.mem_total > 0 { m.mem_used as f64 / m.mem_total as f64 * 100.0 } else { 0.0 };
     let mut s = format!(
-        "PulseTray\nCPU {:.0}%  RAM {:.0}%\n↓ {}  ↑ {}",
-        m.cpu_usage,
-        mem,
+        "PulseTray\n{} {}  RAM {}\n↓ {}  ↑ {}",
+        if tr { "İşlemci" } else { "CPU" },
+        fmt_percent(m.cpu_usage as f64, lang),
+        fmt_percent(mem, lang),
         fmt_rate(m.net_down),
         fmt_rate(m.net_up)
     );
     if m.battery.present {
-        s.push_str(&format!("\nBattery {}%", m.battery.percent));
+        s.push_str(&format!("\n{} {}", if tr { "Pil" } else { "Battery" }, fmt_percent(m.battery.percent as f64, lang)));
     }
     s
 }
@@ -1800,6 +1931,7 @@ pub fn run() {
             get_update_phase,
             start_update,
             cancel_update,
+            decline_update,
             announce_update,
             hide_popup,
             quit_app,
@@ -1809,10 +1941,17 @@ pub fn run() {
             app_infos,
             reveal_app,
             end_app,
+            proc_control_info,
+            set_proc_priority,
+            set_proc_affinity,
             set_tray_icon,
             set_hud,
             get_hud,
-            set_hud_size
+            set_hud_size,
+            set_sensors,
+            sensors_state,
+            sensors_start,
+            sensors_install
         ])
         .setup(|app| {
             let state = Arc::new(AppState {
@@ -1828,6 +1967,7 @@ pub fn run() {
                 lang: Mutex::new("en".into()),
                 notice: Mutex::new(None),
                 update: updatestate::UpdateState::new(),
+                declined_file: app.path().app_data_dir().ok().map(|d| d.join(updater::DECLINED_FILE)),
                 // `--updated <old version>`: this start comes from an update (the notification is still to be shown).
                 updated_from: Mutex::new(
                     updater::updated_from(&std::env::args().collect::<Vec<_>>())
@@ -1862,6 +2002,10 @@ pub fn run() {
                 // one session name per app identifier: a test build must not stop the installed copy's
                 fps: Mutex::new(fps::FpsMeter::new(format!("PulseTray FPS ({})", app.config().identifier))),
             });
+            // A version the user said "Later" to in an earlier run is still not installed by itself.
+            if let Some(file) = &state.declined_file {
+                state.update.set_declined(updater::read_declined(file, env!("CARGO_PKG_VERSION")));
+            }
             app.manage(state.clone());
 
             // The windows are created only now (`"create": false` in tauri.conf.json): a page that loads before the
@@ -2105,6 +2249,8 @@ pub fn run() {
                     features.alerts = alert_cfg.any();
                     // The temperature alert needs the GPU sensors in the background too.
                     features.gpu |= alert_cfg.temp;
+                    // Temperatures and fans from LibreHardwareMonitor are asked for more often while the popup shows them.
+                    lhm::set_foreground(visible);
                     let mut m = sampler.sample(visible, features);
                     // FPS on the mini gauge: the trace session runs only while the gauge shows it.
                     {
@@ -2146,7 +2292,8 @@ pub fn run() {
                     }
                     // The tooltip only needs to be roughly current: refresh it every ~5 s, and only on change.
                     if last_tip.elapsed() >= Duration::from_secs(5) {
-                        let tip = tooltip(&m);
+                        // (a language switch changes the text, so it shows at the next refresh)
+                        let tip = tooltip(&m, &state.lang.lock().unwrap());
                         if tip != last_tip_text {
                             let _ = tray.set_tooltip(Some(tip.clone()));
                             last_tip_text = tip;
@@ -2305,24 +2452,50 @@ mod tests {
     }
 
     #[test]
-    fn the_daily_check_follows_the_automatic_check_setting() {
-        const DAY: u64 = 24 * 3600;
-        assert!(daily_check_due(true, 0, 5 * DAY), "never checked: due");
-        assert!(daily_check_due(true, 1000, 1000 + DAY), "a full day later");
-        assert!(!daily_check_due(true, 1000, 1000 + DAY - 1), "not yet");
-        assert!(!daily_check_due(true, 5000, 1000), "a clock set back never makes it due");
-        assert!(!daily_check_due(false, 0, 5 * DAY), "switched off: never, however long ago");
+    fn the_periodic_check_follows_the_automatic_check_setting() {
+        const EVERY: u64 = 4 * 3600;
+        assert_eq!(UPDATE_CHECK_EVERY, EVERY, "every four hours");
+        assert!(periodic_check_due(true, 0, 5 * EVERY), "never checked: due");
+        assert!(periodic_check_due(true, 1000, 1000 + EVERY), "four hours later");
+        assert!(!periodic_check_due(true, 1000, 1000 + EVERY - 1), "not yet");
+        assert!(!periodic_check_due(true, 5000, 1000), "a clock set back never makes it due");
+        assert!(!periodic_check_due(false, 0, 5 * EVERY), "switched off: never, however long ago");
+    }
+
+    #[test]
+    fn a_failed_check_is_tried_again_in_an_hour_not_at_once() {
+        let now = 1_796_000_000;
+        assert_eq!(check_stamp(true, now), now);
+        let failed = check_stamp(false, now);
+        assert!(!periodic_check_due(true, failed, now), "not in a loop");
+        assert!(!periodic_check_due(true, failed, now + 3599));
+        assert!(periodic_check_due(true, failed, now + 3600), "an hour later");
+        assert_eq!(check_stamp(false, 10), 0, "a clock near zero does not underflow");
     }
 
     #[test]
     fn the_automatic_install_needs_the_check_and_a_checksum() {
-        // (auto_check, auto_update, mandatory, has_checksum)
-        assert!(automatic_install(true, true, false, true), "both boxes on");
-        assert!(!automatic_install(true, false, false, true), "install box off");
-        assert!(!automatic_install(false, true, false, true), "check box off: the install waits for it");
-        assert!(!automatic_install(true, true, false, false), "no checksum: only offered");
-        assert!(automatic_install(false, false, true, true), "a mandatory update goes on its own");
-        assert!(!automatic_install(false, false, true, false), "mandatory but unverifiable: still only offered");
+        // (auto_check, auto_update, mandatory, has_checksum, declined)
+        assert!(automatic_install(true, true, false, true, false), "both boxes on");
+        assert!(!automatic_install(true, false, false, true, false), "install box off");
+        assert!(!automatic_install(false, true, false, true, false), "check box off: the install waits for it");
+        assert!(!automatic_install(true, true, false, false, false), "no checksum: only offered");
+        assert!(automatic_install(false, false, true, true, false), "a mandatory update goes on its own");
+        assert!(!automatic_install(false, false, true, false, false), "mandatory but unverifiable: still only offered");
+    }
+
+    #[test]
+    fn a_version_the_user_put_off_is_not_installed_by_itself() {
+        assert!(!automatic_install(true, true, false, true, true), "Later holds this version back");
+        assert!(automatic_install(true, true, true, true, true), "a mandatory update can't be put off");
+        assert!(!automatic_install(true, true, true, false, true), "still never without a checksum");
+        // which version counts as put off is the state machine's business: exactly that one, never a newer one
+        let s = updatestate::UpdateState::new();
+        s.set_declined(Some("1.0.18".into()));
+        let auto = |v: &str, mandatory: bool| automatic_install(true, true, mandatory, true, s.is_declined(v, mandatory));
+        assert!(!auto("1.0.18", false));
+        assert!(auto("1.0.19", false), "the next version installs by itself again");
+        assert!(auto("1.0.18", true));
     }
 
     #[test]
@@ -2331,8 +2504,24 @@ mod tests {
         assert_eq!(fmt_rate(1536.0), "1.5 KB/s");
         assert_eq!(fmt_rate(5.0 * 1024.0 * 1024.0), "5.0 MB/s");
         let m = Metrics { cpu_usage: 12.4, mem_used: 5, mem_total: 10, ..Default::default() };
-        let t = tooltip(&m);
+        let t = tooltip(&m, "en");
         assert!(t.contains("CPU 12%") && t.contains("RAM 50%") && !t.contains("Battery"), "{t}");
+    }
+
+    #[test]
+    fn the_tooltip_follows_the_app_language() {
+        let mut m = Metrics { cpu_usage: 41.0, mem_used: 5, mem_total: 10, ..Default::default() };
+        m.battery.present = true;
+        m.battery.percent = 80;
+        assert_eq!(tooltip(&m, "en"), "PulseTray\nCPU 41%  RAM 50%\n↓ 0 B/s  ↑ 0 B/s\nBattery 80%");
+        assert_eq!(tooltip(&m, "tr"), "PulseTray\nİşlemci %41  RAM %50\n↓ 0 B/s  ↑ 0 B/s\nPil %80");
+        // any other language code reads as English, like the rest of the backend texts
+        assert_eq!(tooltip(&m, ""), tooltip(&m, "en"));
+        // the shell cuts a tooltip at 127 UTF-16 units: the longest one stays far below
+        m.net_down = 999.9 * 1024.0 * 1024.0 * 1024.0;
+        m.net_up = m.net_down;
+        m.cpu_usage = 100.0;
+        assert!(tooltip(&m, "tr").encode_utf16().count() < 100);
     }
 
     #[test]
@@ -2340,5 +2529,15 @@ mod tests {
         // What the sampler thread does at start-up; on a machine up for under a minute the naive
         // `Instant::now() - 60 s` would panic (and release builds abort on panic).
         let _ = Instant::now().checked_sub(Duration::from_secs(60 * 60 * 24 * 365 * 100)).unwrap_or_else(Instant::now);
+    }
+
+    #[test]
+    fn a_number_that_is_no_port_means_the_default_sensor_port() {
+        assert_eq!(sensor_port(8085), 8085);
+        assert_eq!(sensor_port(1), 1);
+        assert_eq!(sensor_port(65_535), 65_535);
+        for bad in [0, 65_536, 808_500, u32::MAX] {
+            assert_eq!(sensor_port(bad), lhm::DEFAULT_PORT, "{bad}");
+        }
     }
 }

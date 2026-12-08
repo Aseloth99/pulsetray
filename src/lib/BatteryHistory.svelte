@@ -4,7 +4,7 @@
   import Kv from "./Kv.svelte";
   import DateChart from "./DateChart.svelte";
   import UsageBars from "./UsageBars.svelte";
-  import { tr } from "./tr";
+  import { tr, pcText } from "./tr";
   import { chemistryName, wh } from "./format";
   import { settings } from "./settings.svelte";
 
@@ -41,7 +41,7 @@
   const dayShort = (t: number) => new Date(t).toLocaleDateString(loc, { day: "numeric", month: "short" });
   const when = (t: number) =>
     new Date(t).toLocaleString(loc, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
-  const pctText = (v: number) => `${v.toFixed(v < 100 && v % 1 ? 1 : 0)}%`;
+  const pctText = (v: number) => pcText(v.toFixed(v < 100 && v % 1 ? 1 : 0));
   const hours = (h: number) => (h < 1 ? `${Math.round(h * 60)} ${tr("minShort")}` : `${h.toFixed(1)} ${tr("hourShort")}`);
   /** Report dates are local times without a zone ("2026-10-24T08:00:00"): read them as local. */
   const ms = (s: string) => Date.parse(s.replace(/Z$/, ""));

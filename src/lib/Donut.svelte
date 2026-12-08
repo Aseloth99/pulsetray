@@ -1,5 +1,6 @@
 <script lang="ts">
   import { smooth } from "./motion.svelte";
+  import { settings } from "./settings.svelte";
 
   let {
     value,
@@ -32,7 +33,10 @@
     />
   </svg>
   <div class="center">
-    <b style="font-size:{fs}px">{Math.round(shown.current)}<small>%</small></b>
+    <!-- the percent sign leads in Turkish ("%41"), follows in English ("41%") -->
+    <b style="font-size:{fs}px"
+      >{#if settings.lang === "tr"}<small class="lead">%</small>{/if}{Math.round(shown.current)}{#if settings.lang !== "tr"}<small>%</small>{/if}</b
+    >
     {#if label}<span>{label}</span>{/if}
   </div>
 </div>
@@ -72,6 +76,10 @@
     font-weight: 500;
     color: var(--muted);
     margin-left: 1px;
+  }
+  small.lead {
+    margin-left: 0;
+    margin-right: 1px;
   }
   span {
     font-size: 9px;

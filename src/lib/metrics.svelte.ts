@@ -4,6 +4,8 @@ import { settings } from "./settings.svelte";
 
 export type { PhysDisk } from "./disks";
 import type { PhysDisk } from "./disks";
+export type { SensorReport } from "./sensors";
+import type { SensorReport } from "./sensors";
 
 export interface DiskInfo {
   name: string;
@@ -64,6 +66,12 @@ export interface Proc {
   count: number;
   /** Every process of this name (the list groups them). */
   pids: number[];
+}
+
+/** The GPU app list of one adapter (`luid` as in `Metrics.gpus`). */
+export interface AdapterProcs {
+  luid: string;
+  procs: Proc[];
 }
 
 export interface Wifi {
@@ -165,7 +173,7 @@ export interface Metrics {
   cpuFreqMhz: number;
   cpuTempC: number | null;
   cpuPowerW: number | null;
-  /** Where the value comes from: "acpi" / "meter" (Windows), "afterburner" / "hwinfo" (a running monitoring tool) or "" when there is none. */
+  /** Where the value comes from: "acpi" / "meter" (Windows), "afterburner" / "hwinfo" / "lhm" (a running monitoring tool) or "" when there is none. */
   cpuTempSrc?: string;
   cpuPowerSrc?: string;
   memTotal: number;
@@ -204,10 +212,16 @@ export interface Metrics {
   topMem: Proc[];
   topDisk: Proc[];
   topGpu: Proc[];
+  /** `topGpu` per adapter, in the order of `gpus`; only with two or more GPUs (empty otherwise). */
+  topGpuByAdapter?: AdapterProcs[];
   processCount: number;
   threadCount: number;
   handleCount: number;
   uptimeSecs: number;
+  /** When the PC was started (unix seconds; 0 = not known): the "since boot" totals count from then. */
+  bootTime?: number;
+  /** Temperatures and fans from LibreHardwareMonitor while it runs (lhm.rs); `status` says whether it does. */
+  sensors?: SensorReport;
 }
 
 export interface Hardware {
@@ -260,13 +274,7 @@ export function gpuMemShare(g: Gpu): number | null {
 const PING_HISTORY = 300;
 
 
-/** The GPU worth showing as "the" GPU: the one with the most dedicated memory (dGPU over iGPU). */
-export function primaryGpu(gpus: Gpu[]): Gpu | undefined {
-  return gpus.reduce<Gpu | undefined>(
-    (best, g) => (!best || g.vramTotal > best.vramTotal ? g : best),
-    undefined,
-  );
-}
+export { primaryGpu } from "./gpus";
 
 class Store {
   data = $state<Metrics | null>(null);

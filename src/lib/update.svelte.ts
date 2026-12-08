@@ -82,6 +82,19 @@ class UpdateStore {
   cancel() {
     invoke("cancel_update").catch(() => {});
   }
+
+  /**
+   * "Later": the backend remembers the offered version (across restarts too) and the automatic mode no longer installs
+   * it; a newer version is handled as usual again and "Update" always works. Nothing happens without an offer.
+   */
+  later() {
+    if (!this.offer) return;
+    try {
+      invoke("decline_update").catch(() => {});
+    } catch {
+      /* no backend (a plain browser) */
+    }
+  }
 }
 
 export const update = new UpdateStore();

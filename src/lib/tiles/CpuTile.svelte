@@ -4,13 +4,14 @@
   import Spark from "../Spark.svelte";
   import Kv from "../Kv.svelte";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
-  import { tr } from "../tr";
-  import { ghz, cacheSize, percent, celsius, wattsNum } from "../format";
+  import { tr, pc } from "../tr";
+  import { ghz, cacheSize, celsius, wattsNum } from "../format";
   import { store, type Metrics } from "../metrics.svelte";
   import { settings } from "../settings.svelte";
   import { tooltip, tip } from "../tipstate.svelte";
   import { caps } from "../caps.svelte";
   import { watchLeave } from "../leaveguard";
+  import { toolSourceKey } from "../sensors";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
   const hw = $derived(store.hw);
@@ -24,7 +25,7 @@
     badgeKind === "none"
       ? ""
       : badgeKind === "usage"
-        ? percent(m.cpuUsage)
+        ? pc(m.cpuUsage)
         : badgeKind === "power" && m.cpuPowerW != null
           ? wattsNum(m.cpuPowerW)
           : badgeKind === "temp" && temp != null
@@ -34,13 +35,16 @@
   const tempBadge = $derived(badgeKind === "temp" && temp != null);
   const powerBadge = $derived(badgeKind === "power" && m.cpuPowerW != null);
   /** Where the temperature / power come from (the tooltip says how far to trust them). */
-  const toolTip = (src?: string) => (src === "afterburner" ? tr("srcAfterburner") : src === "hwinfo" ? tr("srcHwinfo") : undefined);
+  const toolTip = (src?: string) => {
+    const key = toolSourceKey(src);
+    return key ? tr(key) : undefined;
+  };
   const tempTip = $derived(m.cpuTempSrc === "acpi" ? tr("tempAcpi") : toolTip(m.cpuTempSrc));
   const powerTip = $derived(toolTip(m.cpuPowerSrc));
   const cpuTone = $derived(!tempBadge || temp == null ? "neutral" : temp < 80 ? "ok" : temp < 92 ? "warn" : "bad");
   /** What the advanced charts can draw (Settings > Modules > Customize, or the chart's own menu). */
   const CHARTS = $derived<Record<string, ChartDef>>({
-    usage: { series: "cpu.usage", fmt: percent, max: 100, label: tr("usage"), color: "var(--cpu)" },
+    usage: { series: "cpu.usage", fmt: pc, max: 100, label: tr("usage"), color: "var(--cpu)" },
     temp: { series: "cpu.temp", fmt: celsius, label: tr("temperature"), color: "var(--cpu)" },
     power: { series: "cpu.power", fmt: wattsNum, label: tr("cpuPower"), color: "var(--cpu)" },
     clock: { series: "cpu.clock", fmt: ghz, label: tr("clock"), color: "var(--cpu)" },
@@ -66,7 +70,7 @@
       return;
     }
     const mhz = m.cpuCoreMhz?.[i];
-    tooltip.show(`CPU ${i + 1} · ${percent(v)}${mhz ? ` · ${ghz(mhz)}` : ""}`, coreEl.getBoundingClientRect(), true);
+    tooltip.show(`CPU ${i + 1} · ${pc(v)}${mhz ? ` · ${ghz(mhz)}` : ""}`, coreEl.getBoundingClientRect(), true);
     ownsTip = true;
   });
   $effect(() => () => {
@@ -146,7 +150,7 @@
     {/if}
   {:else}
     <div class="center" use:tip={tr("cpuUsageTip")}><Donut value={m.cpuUsage} color="var(--cpu)" size={72} /></div>
-    <Spark data={store.series["cpu.usage"] ?? []} times={store.times} color="var(--cpu)" max={100} fmt={percent} height={22} who="cpu" />
+    <Spark data={store.series["cpu.usage"] ?? []} times={store.times} color="var(--cpu)" max={100} fmt={pc} height={22} who="cpu" />
     <p class="sub c">
       {m.cpuCores} {tr("cores")}{m.cpuFreqMhz ? ` · ${ghz(m.cpuFreqMhz)}` : ""}
     </p>

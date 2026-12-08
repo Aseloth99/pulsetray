@@ -1,17 +1,17 @@
 <script lang="ts">
   import { update } from "./update.svelte";
-  import { tr } from "./tr";
+  import { tr, pcText } from "./tr";
   import { bytes, rate } from "./format";
   import { notesToText } from "./notes";
-  import { settings } from "./settings.svelte";
   import Icon from "./Icon.svelte";
 
   /**
    * The update screen (opened by the pill in the popup, the tray menu's "Update · vX" and Settings): versions, download
-   * size, release notes, then "Later" / "Update". "Update" downloads with a progress bar and a Cancel button, then installs
+   * size, release notes, then "Later" / "Update". "Later" (`onLater`) puts this version off: it is not installed by itself
+   * any more, only by the button (the header's back arrow and Esc just leave: `onBack`). "Update" downloads with a progress bar and a Cancel button, then installs
    * quietly and the app restarts by itself. A failure stays on this screen with "Try again"; the old version keeps running.
    */
-  let { current, onLater }: { current: string; onLater: () => void } = $props();
+  let { current, onLater, onBack }: { current: string; onLater: () => void; onBack: () => void } = $props();
 
   const offer = $derived(update.offer);
   const st = $derived(update.phase.state);
@@ -39,11 +39,10 @@
   const pct = $derived(
     st === "downloading" && update.total > 0 ? Math.min(100, Math.floor((update.done / update.total) * 100)) : null,
   );
-  const pctText = (p: number) => (settings.lang === "tr" ? `%${p}` : `${p}%`);
   const progress = $derived.by(() => {
     if (st !== "downloading") return "";
     const parts: string[] = [];
-    if (pct !== null) parts.push(pctText(pct));
+    if (pct !== null) parts.push(pcText(pct));
     parts.push(update.total > 0 ? `${bytes(update.done)} / ${bytes(update.total)}` : bytes(update.done));
     if (update.speed > 0) parts.push(rate(update.speed));
     return parts.join(" · ");
@@ -87,7 +86,7 @@
       <p class="state">{tr("upToDate")}</p>
     </section>
     <div class="actions">
-      <button class="btn" onclick={onLater}>{tr("back")}</button>
+      <button class="btn" onclick={onBack}>{tr("back")}</button>
     </div>
   {:else}
     <section class="card">

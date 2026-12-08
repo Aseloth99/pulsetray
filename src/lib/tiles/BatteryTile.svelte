@@ -3,8 +3,8 @@
   import Bar from "../Bar.svelte";
   import Kv from "../Kv.svelte";
   import Spark from "../Spark.svelte";
-  import { tr, dur } from "../tr";
-  import { watts, wh, pct, percent, wattsNum } from "../format";
+  import { tr, dur, pc, pcText } from "../tr";
+  import { watts, wh, pct, wattsNum } from "../format";
   import { store, type Metrics } from "../metrics.svelte";
   import { settings } from "../settings.svelte";
   import Icon from "../Icon.svelte";
@@ -98,14 +98,14 @@
   {#if adv}
     <div class="split">
       <div class="vis">
-        <b class="big">{b.percent}%</b>
+        <b class="big">{pcText(b.percent)}</b>
         <Bar value={b.percent} {color} />
         <span class="sub">{status}</span>
         {#if estimate}<span class="sub">{estimate}</span>{/if}
       </div>
       <div class="kv">
         {#if health !== null && d && show("health")}
-          <Kv label={tr("health")} value="{health.toFixed(0)}%" title="{wh(d.fullMwh)} / {wh(d.designMwh)}" />
+          <Kv label={tr("health")} value={pc(health)} title="{wh(d.fullMwh)} / {wh(d.designMwh)}" />
         {/if}
         {#if capacity && show("capacity")}<Kv label={tr("energyLeft")} value={capacity} />{/if}
         {#if power && show("power")}<Kv label={powerLabel} value={power} />{/if}
@@ -124,13 +124,13 @@
     {/if}
     {#if show("chargeChart")}
       <div class="chart">
-        <div class="ch"><span class="sub">{tr("charge")}</span><b>{b.percent}%</b></div>
-        <Spark data={store.chargeHist} times={store.chargeTimes} windowSecs={600} gapMs={12000} color="var(--bat)" max={100} fmt={percent} height={48} detail />
+        <div class="ch"><span class="sub">{tr("charge")}</span><b>{pcText(b.percent)}</b></div>
+        <Spark data={store.chargeHist} times={store.chargeTimes} windowSecs={600} gapMs={12000} color="var(--bat)" max={100} fmt={pc} height={48} detail />
       </div>
     {/if}
   {:else}
     <div class="stack c">
-      <b class="big">{b.percent}%</b>
+      <b class="big">{pcText(b.percent)}</b>
       <Bar value={b.percent} {color} />
       <span class="sub">{status}</span>
       {#if estimate}<span class="sub">{estimate}</span>{/if}

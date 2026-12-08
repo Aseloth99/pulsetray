@@ -4,8 +4,8 @@
   import Spark from "../Spark.svelte";
   import Kv from "../Kv.svelte";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
-  import { tr } from "../tr";
-  import { bytes, pct, pairBytes, percent } from "../format";
+  import { tr, pc } from "../tr";
+  import { bytes, pct, pairBytes } from "../format";
   import { store, type Metrics } from "../metrics.svelte";
   import { settings } from "../settings.svelte";
   import { caps } from "../caps.svelte";
@@ -68,8 +68,8 @@
   const badgeTip = $derived(shown === "commit" ? tr("commitTip") : shown === "combined" ? tr("memCombinedTip") : tr("memToneTip"));
   /** What the advanced charts can draw (swap drops out of the choices on a machine without a page file). */
   const CHARTS = $derived<Record<string, ChartDef>>({
-    ram: { series: "mem.ram", fmt: percent, max: 100, label: tr("ram"), color: "var(--mem)" },
-    swap: { series: "mem.swap", fmt: percent, max: 100, label: tr("swap"), color: "var(--net)" },
+    ram: { series: "mem.ram", fmt: pc, max: 100, label: tr("ram"), color: "var(--mem)" },
+    swap: { series: "mem.swap", fmt: pc, max: 100, label: tr("swap"), color: "var(--net)" },
   });
   const showSwap = $derived(m.swapTotal > 0 && (!adv || show("swap")));
 </script>
@@ -100,7 +100,7 @@
     {/if}
   </div>
   {#if !adv}
-    <Spark data={store.series["mem.ram"] ?? []} times={store.times} color="var(--mem)" max={100} fmt={percent} height={24} who="mem" />
+    <Spark data={store.series["mem.ram"] ?? []} times={store.times} color="var(--mem)" max={100} fmt={pc} height={24} who="mem" />
   {:else}
     <ChartStack tile="memory" defs={CHARTS} height={56} who="mem" />
     {@const rows = [

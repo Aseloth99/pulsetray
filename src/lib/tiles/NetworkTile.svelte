@@ -9,6 +9,8 @@
   import { bytes, rate } from "../format";
   import { store, type Metrics } from "../metrics.svelte";
   import { settings } from "../settings.svelte";
+  import { tip } from "../tipstate.svelte";
+  import { bootSinceLine } from "../boot";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
 
@@ -29,6 +31,11 @@
     { label: tr("session"), down: m.netSessionDown, up: m.netSessionUp },
     { label: tr("sinceBoot"), down: m.netBootDown, up: m.netBootUp },
   ]);
+  /** Since when "Since Boot" counts, as a line of its own under the totals (not in the narrow label column). The
+   *  start of the PC is one fixed number, so the date is only worked out again when it or the language changes. */
+  const bootSecs = $derived(m.bootTime ?? 0);
+  const uptimeMins = $derived(Math.floor(m.uptimeSecs / 60));
+  const boot = $derived(bootSinceLine(bootSecs, uptimeMins * 60, settings.lang));
   const show = (row: string) => settings.shown("network", row);
   /** Header badge: the live rates (default), their sum, today's traffic or the link. */
   const badgeKind = $derived(caps.badge("network"));
@@ -84,17 +91,20 @@
     {/if}
     {#if show("totals")}
       <div class="divider"></div>
-      <div class="totals">
-        <span></span>
-        <span class="sub h"><Icon name="arrowDown" size={11} />{tr("download")}</span>
-        <span class="sub h"><Icon name="arrowUp" size={11} />{tr("upload")}</span>
-        <span class="sub h">↕ {tr("total")}</span>
-        {#each totals as t (t.label)}
-          <span class="sub">{t.label}</span>
-          <b>{bytes(t.down)}</b>
-          <b>{bytes(t.up)}</b>
-          <b>{bytes(t.down + t.up)}</b>
-        {/each}
+      <div class="totbox">
+        <div class="totals">
+          <span></span>
+          <span class="sub h"><Icon name="arrowDown" size={11} />{tr("download")}</span>
+          <span class="sub h"><Icon name="arrowUp" size={11} />{tr("upload")}</span>
+          <span class="sub h">↕ {tr("total")}</span>
+          {#each totals as t (t.label)}
+            <span class="sub">{t.label}</span>
+            <b>{bytes(t.down)}</b>
+            <b>{bytes(t.up)}</b>
+            <b>{bytes(t.down + t.up)}</b>
+          {/each}
+        </div>
+        {#if boot}<p class="since" use:tip={boot.tip}>{boot.text}</p>{/if}
       </div>
     {/if}
   {:else}
@@ -145,6 +155,21 @@
   }
   .totals b {
     font-weight: 650;
+  }
+  /* The totals and, close under them, since when "Since Boot" counts: one faint small line that may wrap. */
+  .totbox {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .since {
+    margin: 0;
+    font-size: 10.5px;
+    line-height: 1.3;
+    color: var(--muted);
+    opacity: 0.85;
+    overflow-wrap: anywhere;
   }
   .h {
     display: inline-flex;

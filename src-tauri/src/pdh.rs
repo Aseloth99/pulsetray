@@ -189,15 +189,18 @@ impl Pdh {
     }
 
     /// Per-adapter GPU counters keyed by LUID string, e.g. `luid_0x00000000_0x000145a3`.
-    /// Also returns the load per process id (its busiest engine), for the "top apps" list. Work Windows cannot
-    /// tie to a process (a WSL 2 / Hyper-V guest using the card) is under pid 0.
-    pub fn gpus(&self) -> (HashMap<String, GpuCounters>, HashMap<u32, f32>) {
+    /// Also returns the load per process id (its busiest engine), for the "top apps" list, and the same per
+    /// adapter (LUID -> pid -> load) for its per-GPU tabs. Work Windows cannot tie to a process (a WSL 2 /
+    /// Hyper-V guest using the card) is under pid 0.
+    pub fn gpus(&self) -> (HashMap<String, GpuCounters>, HashMap<u32, f32>, AdapterPids) {
         let mut out: HashMap<String, GpuCounters> = HashMap::new();
         let mut pids: HashMap<u32, f32> = HashMap::new();
+        let mut by_adapter = AdapterPids::new();
 
         if let Some(c) = self.gpu_eng {
-            let (adapters, by_pid) = engine_loads(&unsafe { read_array(c) });
+            let (adapters, by_pid, per_adapter) = engine_loads(&unsafe { read_array(c) });
             pids = by_pid;
+            by_adapter = per_adapter;
             for (luid, load) in adapters {
                 out.entry(luid).or_default().usage = load;
             }
@@ -219,7 +222,7 @@ impl Pdh {
         for g in out.values_mut() {
             g.usage = g.usage.clamp(0.0, 100.0);
         }
-        (out, pids)
+        (out, pids, by_adapter)
     }
 }
 
@@ -310,14 +313,19 @@ fn parse_engine(name: &str) -> Option<EngineName> {
     engine.contains("engtype_").then(|| EngineName { pid: pid_of(name), luid, engine: engine.to_string() })
 }
 
-/// Loads from the `GPU Engine` counter rows (name, %): per adapter and per process id, both 0..100.
+/// The load of every process on one adapter, per adapter LUID (as the counters name it).
+pub type AdapterPids = HashMap<String, HashMap<u32, f32>>;
+
+/// Loads from the `GPU Engine` counter rows (name, %): per adapter, per process id, and per process id on each
+/// adapter, all 0..100.
 ///
 /// Every engine of a card is its own unit that can be 100 % busy: a card has one 3D engine but several copy
 /// engines, and adding those up (what summing per engine *type* did) read 100 % when six copy engines were
 /// each 20 % busy. So: the load of an engine is what all processes together put on it (several contexts of one
 /// process, or of several, share the same instance name and add up), an adapter's load is its busiest engine
-/// (what Task Manager shows), and a process's load is the busiest engine it uses on any adapter.
-fn engine_loads(rows: &[(String, f64)]) -> (HashMap<String, f32>, HashMap<u32, f32>) {
+/// (what Task Manager shows), and a process's load is the busiest engine it uses on any adapter (on one
+/// adapter: the busiest engine it uses there).
+fn engine_loads(rows: &[(String, f64)]) -> (HashMap<String, f32>, HashMap<u32, f32>, AdapterPids) {
     let mut per_engine: HashMap<(String, String), f64> = HashMap::new();
     let mut per_proc_engine: HashMap<(u32, String, String), f64> = HashMap::new();
     for (name, v) in rows {
@@ -335,11 +343,15 @@ fn engine_loads(rows: &[(String, f64)]) -> (HashMap<String, f32>, HashMap<u32, f
         *a = a.max(v.min(100.0) as f32);
     }
     let mut pids: HashMap<u32, f32> = HashMap::new();
-    for ((pid, _, _), v) in per_proc_engine {
+    let mut by_adapter = AdapterPids::new();
+    for ((pid, luid, _), v) in per_proc_engine {
+        let v = v.min(100.0) as f32;
         let p = pids.entry(pid).or_default();
-        *p = p.max(v.min(100.0) as f32);
+        *p = p.max(v);
+        let a = by_adapter.entry(luid).or_default().entry(pid).or_default();
+        *a = a.max(v);
     }
-    (adapters, pids)
+    (adapters, pids, by_adapter)
 }
 
 /// "0,3" -> processor 3 of group 0; "_Total" / "0,_Total" are dropped. Sorted by group, then index.
@@ -467,7 +479,7 @@ mod tests {
         for eng in [3, 4, 9, 10, 11, 12] {
             rows.push(row(&format!("pid_10_{DGPU}_phys_0_eng_{eng}_engtype_Copy"), 20.0));
         }
-        let (adapters, pids) = super::engine_loads(&rows);
+        let (adapters, pids, _) = super::engine_loads(&rows);
         assert_eq!(adapters[DGPU], 20.0, "the busiest engine, not 6 x 20 = 120");
         assert_eq!(pids[&10], 20.0);
     }
@@ -481,7 +493,7 @@ mod tests {
             // two contexts of one process on one engine come as two instances with the same name
             row(&format!("pid_100_{DGPU}_phys_0_eng_0_engtype_3D"), 5.0),
         ];
-        let (adapters, pids) = super::engine_loads(&rows);
+        let (adapters, pids, _) = super::engine_loads(&rows);
         assert_eq!(adapters[DGPU], 60.0, "3D: 30 + 25 + 5");
         assert_eq!(pids[&100], 35.0);
         assert_eq!(pids[&200], 40.0, "its video encoder is busier than its share of 3D");
@@ -493,9 +505,34 @@ mod tests {
             row(&format!("pid_7_{DGPU}_phys_0_eng_0_engtype_3D"), 30.0),
             row(&format!("pid_7_{IGPU}_phys_0_eng_0_engtype_3D"), 20.0),
         ];
-        let (adapters, pids) = super::engine_loads(&rows);
+        let (adapters, pids, _) = super::engine_loads(&rows);
         assert_eq!((adapters[DGPU], adapters[IGPU]), (30.0, 20.0));
         assert_eq!(pids[&7], 30.0, "not 50 %");
+    }
+
+    #[test]
+    fn each_card_keeps_its_own_per_process_loads() {
+        let rows = vec![
+            row(&format!("pid_7_{DGPU}_phys_0_eng_0_engtype_3D"), 30.0),
+            row(&format!("pid_7_{DGPU}_phys_0_eng_3_engtype_Copy"), 10.0),
+            row(&format!("pid_7_{IGPU}_phys_0_eng_0_engtype_3D"), 20.0),
+            row(&format!("pid_8_{IGPU}_phys_0_eng_0_engtype_3D"), 15.0),
+            row(&format!("pid_8_{IGPU}_phys_0_eng_0_engtype_3D"), 5.0),
+            row("pid_0_luid_0x00000000_0x0FE650BB_phys_0_eng_0_engtype_3D", 50.0),
+            row("luid_0x00000000_0x00014FBF_phys_0_eng_1_engtype_VideoDecode", 70.0),
+            row("luid_0x00000000_0x00000777_phys_0_eng_0_engtype_3D", 40.0),
+        ];
+        let (adapters, pids, by_adapter) = super::engine_loads(&rows);
+        assert_eq!((adapters[DGPU], adapters[IGPU]), (80.0, 70.0));
+        assert_eq!(by_adapter[DGPU][&7], 30.0, "its busiest engine on this card");
+        assert_eq!(by_adapter[IGPU][&7], 20.0, "and on the other one, not the 30 % of the first");
+        assert_eq!(by_adapter[IGPU][&8], 20.0, "two contexts on one engine add up");
+        assert_eq!(by_adapter[DGPU][&0], 50.0, "guest work stays on its card");
+        assert!(!by_adapter[DGPU].contains_key(&8) && !by_adapter[IGPU].contains_key(&0));
+        assert_eq!(adapters.len(), 3);
+        assert_eq!(by_adapter.len(), 2, "a card whose work names no process has no per-process loads");
+        assert_eq!((pids[&7], pids[&8]), (30.0, 20.0), "the all-card loads are unchanged");
+        assert!(super::engine_loads(&[]).2.is_empty());
     }
 
     #[test]
@@ -506,7 +543,7 @@ mod tests {
             row("pid_0_luid_0x00000000_0x0FE650BB_phys_0_eng_0_engtype_3D", 26.58),
             row(&format!("pid_15144_{DGPU}_phys_0_eng_0_engtype_3D"), 0.06),
         ];
-        let (adapters, pids) = super::engine_loads(&rows);
+        let (adapters, pids, _) = super::engine_loads(&rows);
         assert!((adapters[DGPU] - 77.4).abs() < 0.01, "the card is {} % busy", adapters[DGPU]);
         assert!((pids[&0] - 77.34).abs() < 0.01);
         assert!((pids[&15144] - 0.06).abs() < 0.001);
@@ -521,7 +558,7 @@ mod tests {
             row(&format!("pid_4_{DGPU}_phys_0_eng_0_engtype_3D"), 70.0),
             row("garbage", 90.0),
         ];
-        let (adapters, pids) = super::engine_loads(&rows);
+        let (adapters, pids, _) = super::engine_loads(&rows);
         assert_eq!(adapters[DGPU], 100.0);
         assert_eq!((pids[&1], pids[&2], pids[&3], pids[&4]), (0.0, 0.0, 80.0, 70.0));
         assert!(super::engine_loads(&[]).0.is_empty());

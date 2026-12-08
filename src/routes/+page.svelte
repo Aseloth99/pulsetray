@@ -16,13 +16,15 @@
   import NetworkTile from "#lib/tiles/NetworkTile.svelte";
   import DiskTile from "#lib/tiles/DiskTile.svelte";
   import GpuTile from "#lib/tiles/GpuTile.svelte";
+  import SensorsTile from "#lib/tiles/SensorsTile.svelte";
   import BatteryTile from "#lib/tiles/BatteryTile.svelte";
   import ProcessesTile from "#lib/tiles/ProcessesTile.svelte";
   import SystemTile from "#lib/tiles/SystemTile.svelte";
   import PingTile from "#lib/tiles/PingTile.svelte";
   import WifiTile from "#lib/tiles/WifiTile.svelte";
   import type { Key } from "#lib/i18n.ts";
-  import { tr } from "#lib/tr.ts";
+  import { tr, pcText } from "#lib/tr.ts";
+  import { popupShortcut } from "#lib/shortcuts.ts";
   import {
     settings,
     SYSTEM_LANG,
@@ -52,6 +54,7 @@
   import { DETAIL } from "#lib/tiledetail.ts";
   import TileMenu from "#lib/TileMenu.svelte";
   import { tileCopyText, type TileAction } from "#lib/tilemenu.ts";
+  import { parsePort, setupStep, setupErrorKey } from "#lib/sensors.ts";
 
   let view = $state<"main" | "settings" | "battery" | "update">("main");
   type Notice = { id: string; text: string; url: string; level: string };
@@ -149,7 +152,8 @@
     cpu: [235, 340],
     memory: [265, 420],
     gpu: [255, 340],
-    network: [265, 430],
+    sensors: [190, 300],
+    network: [265, 450],
     disk: [225, 245],
     battery: [250, 375],
     ping: [190, 330],
@@ -462,6 +466,11 @@
     if (update.phase.state === "downloading") update.cancel();
     view = "main";
   }
+  /** "Later": this version is remembered and no longer installs by itself (the pill and "Update" stay). */
+  function laterUpdate() {
+    update.later();
+    leaveUpdate();
+  }
 
   $effect(() => {
     invoke("set_pinned", { pinned: settings.pinned });
@@ -474,7 +483,8 @@
       (view === "main" && settings.tiles.some((t) => t.id === id && t.visible)) || (view === "settings" && openDetail === id);
     invoke("set_features", {
       processes: on("processes"),
-      gpu: on("gpu"),
+      // the Temperatures tile shows the graphics card's temperature and fan too
+      gpu: on("gpu") || on("sensors"),
       battery: on("battery"),
       wifi: on("wifi"),
       ping: settings.tiles.some((t) => t.id === "ping" && t.visible),
@@ -489,13 +499,80 @@
     invoke("set_tray_icon", { mode: settings.trayIcon }).catch(() => {});
   });
 
+  // Temperatures and fans from LibreHardwareMonitor (lhm.rs): optional, off by default; asked only while this is
+  // on, on the port set here.
+  $effect(() => {
+    invoke("set_sensors", { enabled: settings.lhm, port: settings.lhmPort }).catch(() => {});
+  });
+  /** Switching it on asks first when LibreHardwareMonitor has to be started ("start") or set up ("install"). */
+  let lhmAsk = $state<"start" | "install" | null>(null);
+  let lhmBusy = $state(false);
+  /** The one line under the switch that says why it is off again. */
+  let lhmMsg = $state<{ text: string; bad: boolean } | null>(null);
+  function setLhm(on: boolean) {
+    settings.lhm = on;
+    settings.save();
+    // what was switched on should be seen: its tile comes with it
+    if (on) settings.reveal("sensors");
+  }
+  async function toggleLhm() {
+    if (lhmBusy) return;
+    lhmMsg = null;
+    if (settings.lhm) return setLhm(false);
+    if (lhmAsk) return cancelLhm();
+    lhmBusy = true;
+    let step: ReturnType<typeof setupStep> = "fail";
+    try {
+      step = setupStep(await invoke("sensors_state", { port: settings.lhmPort }));
+    } catch {
+      /* "fail" */
+    } finally {
+      lhmBusy = false;
+    }
+    if (step === "enable") setLhm(true);
+    else if (step === "fail") lhmMsg = { text: tr("lhmErrFailed"), bad: true };
+    else lhmAsk = step;
+  }
+  /** "Start" / "Download and Set Up": only a success switches the feature on; anything else leaves it off and says why. */
+  async function confirmLhm() {
+    const ask = lhmAsk;
+    if (!ask || lhmBusy) return;
+    lhmBusy = true;
+    try {
+      if (ask === "start") await invoke("sensors_start");
+      else await invoke("sensors_install", { port: settings.lhmPort });
+      setLhm(true);
+    } catch (e) {
+      lhmMsg = { text: tr(setupErrorKey(e)), bad: true };
+    } finally {
+      lhmAsk = null;
+      lhmBusy = false;
+    }
+  }
+  function cancelLhm() {
+    if (lhmBusy) return;
+    lhmAsk = null;
+    lhmMsg = { text: tr("lhmCancelled"), bad: false };
+  }
+  /** The port box: a port is kept; anything else puts the old one back. */
+  function setLhmPort(e: Event) {
+    const box = e.currentTarget as HTMLInputElement;
+    const port = parsePort(box.value);
+    if (port == null) {
+      box.value = String(settings.lhmPort);
+      return;
+    }
+    settings.lhmPort = port;
+    settings.save();
+  }
+
   // ---- Settings > Alerts (the backend watches the samples and sends Windows notifications)
   $effect(() => {
     invoke("set_alerts", { config: { ...$state.snapshot(settings.alerts), lang: settings.lang } }).catch(() => {});
   });
   type AlertRow = { id: "disk" | "memory" | "temp" | "health" | "hog"; label: Key; sub: Key; choice?: Choice };
   type Choice = { key: "diskPct" | "gpuTemp" | "hogPct"; label: Key; options: number[]; text: (v: number) => string };
-  const pctText = (v: number) => (settings.lang === "tr" ? `%${v}` : `${v}%`);
+  const pctText = (v: number) => pcText(v);
   const ALERT_ROWS: AlertRow[] = [
     { id: "disk", label: "alertDisk", sub: "alertDiskSub", choice: { key: "diskPct", label: "alertDiskPct", options: DISK_PCTS, text: pctText } },
     { id: "memory", label: "alertMemory", sub: "alertMemorySub" },
@@ -599,7 +676,7 @@
     sizeTimer = setTimeout(saveUserSize, 400);
   }
 
-  // The backend gets both boxes: the daily background check only runs with "Check for Updates Automatically" on, and the
+  // The backend gets both boxes: the periodic background check only runs with "Check for Updates Automatically" on, and the
   // automatic install needs that check as well (lib.rs `automatic_install`).
   $effect(() => {
     invoke("set_auto_update", { enabled: settings.autoUpdate });
@@ -696,7 +773,7 @@
       .then((v) => {
         version = v;
         // Started by an update: the new version says so (a Windows notification; the backend ignores this on any other start).
-        invoke("announce_update", { title: "PulseTray", body: tr("updateInstalledToast").replace("{v}", v) }).catch(() => {});
+        invoke("announce_update", { title: tr("updateInstalledTitle"), body: tr("updateInstalledToast").replace("{v}", v) }).catch(() => {});
       })
       .catch(() => {});
     if (settings.firstRun) {
@@ -761,6 +838,17 @@
   });
 
   function onKey(e: KeyboardEvent) {
+    // Ctrl+, = Settings, Ctrl+Q = Exit (the tray menu's Exit: the same clean exit, so the settings are flushed).
+    const shortcut = popupShortcut(e);
+    if (shortcut) {
+      e.preventDefault();
+      if (shortcut === "quit") invoke("quit_app");
+      else if (shortcut === "settings") {
+        if (view === "update") leaveUpdate();
+        view = "settings";
+      }
+      return;
+    }
     if (e.key !== "Escape") return;
     if (view === "update") leaveUpdate();
     else if (view !== "main") view = "main";
@@ -781,6 +869,7 @@
     network: "network",
     disk: "disk",
     gpu: "gpu",
+    sensors: "sensors",
     battery: "battery",
     ping: "ping",
     processes: "processes",
@@ -870,6 +959,8 @@
     <DiskTile m={mm} adv={advMode} span={1} />
   {:else if id === "gpu"}
     <GpuTile m={mm} adv={advMode} span={1} />
+  {:else if id === "sensors"}
+    <SensorsTile m={mm} adv={advMode} span={1} />
   {:else if id === "battery"}
     <BatteryTile m={mm} adv={advMode} span={1} {onHistory} />
   {:else if id === "ping"}
@@ -1001,7 +1092,7 @@
     </header>
     <main class="settings" in:fly={viewSlide()}>
       <div bind:this={updEl}>
-        <UpdateView current={version} onLater={leaveUpdate} />
+        <UpdateView current={version} onLater={laterUpdate} onBack={leaveUpdate} />
       </div>
     </main>
   {:else if view === "battery"}
@@ -1352,7 +1443,7 @@
             <div class="seg">
               {#each HUD_OPACITY as op (op)}
                 <button class:on={Math.abs(settings.hud.opacity - op) < 0.01} onclick={() => setHud({ opacity: op })}
-                  >{Math.round(op * 100)}%</button
+                  >{pcText(Math.round(op * 100))}</button
                 >
               {/each}
             </div>
@@ -1452,6 +1543,61 @@
             onclick={() => setAutostart(!autostart)}><i></i></button
           >
         </div>
+        <div class="row">
+          <span class="grow" use:tip={tr("diskMonitorHint")}>{tr("diskMonitor")}</span>
+          <button
+            class="switch"
+            class:on={settings.diskMonitor}
+            role="switch"
+            aria-checked={settings.diskMonitor}
+            aria-label={tr("diskMonitor")}
+            onclick={() => {
+              settings.diskMonitor = !settings.diskMonitor;
+              settings.save();
+            }}><i></i></button
+          >
+        </div>
+        <div class="row">
+          <span class="grow" use:tip={tr("lhmHint")}>{tr("lhm")}</span>
+          <button
+            class="switch"
+            class:on={settings.lhm || lhmAsk !== null}
+            role="switch"
+            aria-checked={settings.lhm}
+            aria-label={tr("lhm")}
+            disabled={lhmBusy}
+            onclick={toggleLhm}><i></i></button
+          >
+        </div>
+        <!-- Nothing is started or downloaded before this is answered (the app's own dialog, no Windows message box). -->
+        {#if lhmAsk}
+          {@const install = lhmAsk === "install"}
+          <div class="ask" role="alertdialog" aria-labelledby="lhm-ask-title" aria-describedby="lhm-ask-text">
+            <b id="lhm-ask-title">{tr(install ? "lhmInstallTitle" : "lhmStartTitle")}</b>
+            <p class="sub" id="lhm-ask-text">{tr(install ? "lhmInstallText" : "lhmStartText")}</p>
+            {#if install}<p class="sub">{tr("lhmInstallNote").replace("{n}", String(settings.lhmPort))}</p>{/if}
+            {#if lhmBusy}<p class="sub working">{tr(install ? "lhmInstalling" : "lhmStarting")}</p>{/if}
+            <div class="ask-btns">
+              <button class="small-btn" disabled={lhmBusy} onclick={cancelLhm}>{tr("lhmCancel")}</button>
+              <button class="small-btn go" disabled={lhmBusy} onclick={confirmLhm}>{tr(install ? "lhmInstallYes" : "lhmStartYes")}</button>
+            </div>
+          </div>
+        {/if}
+        {#if lhmMsg}<p class="sub" class:warnline={lhmMsg.bad}>{lhmMsg.text}</p>{/if}
+        {#if settings.lhm}
+          <div class="row choice">
+            <span class="sub">{tr("lhmPort")}</span>
+            <input
+              class="port"
+              inputmode="numeric"
+              maxlength="5"
+              spellcheck="false"
+              aria-label={tr("lhmPort")}
+              value={settings.lhmPort}
+              onchange={setLhmPort}
+            />
+          </div>
+        {/if}
         <div class="row">
           <span class="grow">{tr("autoCheck")}</span>
           <button
@@ -2015,6 +2161,44 @@
   .add input {
     flex: 1;
     min-width: 0;
+  }
+  /* a question asked in place, before something is started or downloaded */
+  .ask {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 11px 12px;
+    border-radius: 14px;
+    box-shadow: var(--inset-sm);
+  }
+  .ask b {
+    font-size: 12.5px;
+  }
+  .ask .sub {
+    line-height: 1.4;
+  }
+  .ask .working {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .ask-btns {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 2px;
+  }
+  .ask-btns .go {
+    color: var(--net-text);
+    font-weight: 600;
+  }
+  /* the LibreHardwareMonitor port: five digits */
+  .port {
+    flex: none;
+    width: 64px;
+    text-align: center;
+  }
+  .add input,
+  .port {
     padding: 7px 10px;
     border: 0;
     border-radius: 10px;

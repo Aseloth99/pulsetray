@@ -1,6 +1,8 @@
 import type { Lang } from "./i18n";
 import { DETAIL, cleanDetails, defaultCharts, storableCharts, type Detail } from "./tiledetail";
 import { detectSystemLang, normalizeLangPref, normalizeTheme, resolveLang, type LangPref, type ThemeMode } from "./prefs";
+import { validGpuKey } from "./gpus";
+import { LHM_DEFAULT_PORT, cleanPort } from "./sensors";
 
 export type { LangPref, ThemeMode };
 /** The system language, looked up once at start (a change while the app runs is picked up at the next start). */
@@ -29,6 +31,7 @@ export type TileId =
   | "network"
   | "disk"
   | "gpu"
+  | "sensors"
   | "battery"
   | "ping"
   | "processes"
@@ -39,6 +42,7 @@ export const ALL_TILES: TileId[] = [
   "cpu",
   "memory",
   "gpu",
+  "sensors",
   "network",
   "disk",
   "battery",
@@ -49,7 +53,7 @@ export const ALL_TILES: TileId[] = [
 ];
 
 /** Tiles that start hidden: the user turns them on in Settings. */
-const HIDDEN_BY_DEFAULT: TileId[] = ["wifi", "ping"];
+const HIDDEN_BY_DEFAULT: TileId[] = ["wifi", "ping", "sensors"];
 
 export interface Size {
   w: number;
@@ -106,7 +110,7 @@ interface Stored {
   /** "auto" (follow the system), "tr" or "en". */
   lang: LangPref;
   advanced: boolean;
-  /** "Check for Updates Automatically": off = no daily background check (the manual "Check" always works). */
+  /** "Check for Updates Automatically": off = no periodic background check (the manual "Check" always works). */
   autoCheck: boolean;
   /** "Install Updates Automatically" (only while `autoCheck` is on). */
   autoUpdate: boolean;
@@ -124,10 +128,18 @@ interface Stored {
   procTab: string;
   /** The disk the Disk tile's tabs were left on (`diskKey`); null = all disks. */
   diskTab: string | null;
+  /** The GPU the app list's GPU tab was left on with several GPUs (`gpuKey`); null = the main GPU. */
+  procGpu: string | null;
   historySecs: HistorySecs;
   trayIcon: TrayIcon;
   hud: HudSettings;
   alerts: AlertSettings;
+  /** Disk monitoring: the per-app Disk activity column and the Disk sort in Top Apps (cheap; on by default). */
+  diskMonitor: boolean;
+  /** Temperatures and fans from LibreHardwareMonitor while it runs (lhm.rs). Optional and off by default: off, it is never asked. */
+  lhm: boolean;
+  /** The port of LibreHardwareMonitor's Remote Web Server on this PC. */
+  lhmPort: number;
 }
 
 /** Settings > Alerts: Windows notifications, every one off until the user turns it on. */
@@ -217,10 +229,14 @@ function defaults(): Stored {
     details: {},
     procTab: "cpu",
     diskTab: null,
+    procGpu: null,
     historySecs: 180,
     trayIcon: "logo",
     hud: defaultHud(),
     alerts: defaultAlerts(),
+    diskMonitor: true,
+    lhm: false,
+    lhmPort: LHM_DEFAULT_PORT,
   };
 }
 
@@ -262,10 +278,14 @@ function load(): Stored {
       details: cleanDetails(raw.details),
       procTab: ["cpu", "mem", "disk", "gpu"].includes(raw.procTab) ? raw.procTab : base.procTab,
       diskTab: typeof raw.diskTab === "string" && /^(letters|index):.{1,64}$/.test(raw.diskTab) ? raw.diskTab : null,
+      procGpu: validGpuKey(raw.procGpu) ? raw.procGpu : null,
       historySecs: HISTORY_CHOICES.includes(raw.historySecs) ? raw.historySecs : base.historySecs,
       trayIcon: TRAY_ICONS.includes(raw.trayIcon) ? raw.trayIcon : base.trayIcon,
       hud: cleanHud(raw.hud),
       alerts: cleanAlerts(raw.alerts),
+      diskMonitor: raw.diskMonitor !== false,
+      lhm: raw.lhm === true,
+      lhmPort: cleanPort(raw.lhmPort),
     };
   } catch {
     return base;
@@ -290,10 +310,14 @@ class Settings {
   details = $state<Record<string, Detail>>({});
   procTab = $state("cpu");
   diskTab = $state<string | null>(null);
+  procGpu = $state<string | null>(null);
   historySecs = $state<HistorySecs>(180);
   trayIcon = $state<TrayIcon>("logo");
   hud = $state<HudSettings>(defaultHud());
   alerts = $state<AlertSettings>(defaultAlerts());
+  diskMonitor = $state(true);
+  lhm = $state(false);
+  lhmPort = $state(LHM_DEFAULT_PORT);
 
   /** The language in use: the choice, with "auto" resolved to the system language. */
   get lang(): Lang {
@@ -326,10 +350,14 @@ class Settings {
     this.details = s.details;
     this.procTab = s.procTab;
     this.diskTab = s.diskTab;
+    this.procGpu = s.procGpu;
     this.historySecs = s.historySecs;
     this.trayIcon = s.trayIcon;
     this.hud = s.hud;
     this.alerts = s.alerts;
+    this.diskMonitor = s.diskMonitor;
+    this.lhm = s.lhm;
+    this.lhmPort = s.lhmPort;
   }
 
   setAlerts(change: Partial<AlertSettings>) {
@@ -370,10 +398,14 @@ class Settings {
           details: this.details,
           procTab: this.procTab,
           diskTab: this.diskTab,
+          procGpu: this.procGpu,
           historySecs: this.historySecs,
           trayIcon: this.trayIcon,
           hud: this.hud,
           alerts: this.alerts,
+          diskMonitor: this.diskMonitor,
+          lhm: this.lhm,
+          lhmPort: this.lhmPort,
         }),
       );
     } catch {
@@ -468,6 +500,13 @@ class Settings {
       d.charts = null;
       d.picks = {};
     });
+  }
+
+  /** Shows a module in both views (switching a feature on brings its tile with it). */
+  reveal(id: TileId) {
+    const on = (list: TileEntry[]) => list.map((x) => (x.id === id ? { ...x, visible: true } : x));
+    this.tileSets = { classic: on(this.tileSets.classic), advanced: on(this.tileSets.advanced) };
+    this.save();
   }
 
   toggle(mode: ViewMode, id: TileId) {

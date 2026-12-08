@@ -5,12 +5,13 @@
   import Bar from "../Bar.svelte";
   import Kv from "../Kv.svelte";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
-  import { tr } from "../tr";
-  import { bytes, pct, pairBytes, shortName, percent, celsius, wattsNum } from "../format";
+  import { tr, pc, pcText } from "../tr";
+  import { bytes, pct, pairBytes, shortName, celsius, wattsNum } from "../format";
   import { store, primaryGpu, type Metrics, type Gpu } from "../metrics.svelte";
   import { settings } from "../settings.svelte";
   import { caps } from "../caps.svelte";
   import { tip } from "../tipstate.svelte";
+  import { gpuLabels } from "../gpus";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
   const GIB = 1024 ** 3;
@@ -20,13 +21,7 @@
   const gpu = $derived(m.gpus.find((g) => g.luid === chosen) ?? primaryGpu(m.gpus));
 
   /** Short tab names; identical cards get a number so they can be told apart. */
-  const labels = $derived.by(() => {
-    const names = m.gpus.map((g) => shortName(g.name));
-    return m.gpus.map((g, i) => {
-      const same = names.filter((n) => n === names[i]).length > 1;
-      return same ? `${names[i]} #${names.slice(0, i + 1).filter((n) => n === names[i]).length}` : names[i];
-    });
-  });
+  const labels = $derived(gpuLabels(m.gpus));
 
   /** Integrated GPUs have a tiny dedicated pool and live in shared system memory instead. */
   function mem(g: Gpu) {
@@ -49,7 +44,7 @@
       return { text: pairBytes(mm.used, mm.total), hot: false };
     }
     if (badgeKind === "temp" && s.tempC != null) return { text: celsius(s.tempC), hot: true };
-    return { text: percent(g.usage), hot: false };
+    return { text: pc(g.usage), hot: false };
   }
   /** What the advanced charts can draw; the power chart's top is the card's own limit. */
   /** A card only offers the charts it has a reading for (an iGPU without a power sensor has no power chart). */
@@ -64,9 +59,9 @@
       color: "var(--gpu)",
     });
     return {
-      usage: def("usage", percent, tr("usage"), 100),
+      usage: def("usage", pc, tr("usage"), 100),
       temp: def("temp", celsius, tr("temperature")),
-      vram: def("vram", percent, tr("vram"), 100),
+      vram: def("vram", pc, tr("vram"), 100),
       power: def("power", wattsNum, tr("power"), g.sensors.powerLimitW || undefined),
     };
   };
@@ -101,7 +96,7 @@
       <div class="split">
         <div class="vis"><Donut value={gpu.usage} color="var(--gpu)" size={96} /></div>
         <div class="kv">
-          {#if show("usage")}<Kv label={tr("usage")} value={percent(gpu.usage)} />{/if}
+          {#if show("usage")}<Kv label={tr("usage")} value={pc(gpu.usage)} />{/if}
           {#if s.tempC != null && show("temp")}<Kv label={tr("temperature")} value={celsius(s.tempC)} />{/if}
           {#if s.powerW != null && show("power")}
             <Kv label={tr("power")} value={s.powerLimitW ? `${s.powerW.toFixed(0)} / ${s.powerLimitW.toFixed(0)} W` : `${s.powerW.toFixed(0)} W`} />
@@ -110,7 +105,7 @@
           {#if s.memMhz != null && show("memClock")}<Kv label={tr("memClock")} value={mhz(s.memMhz)} />{/if}
           {#if show("fan")}
             {#if s.fanPct != null}
-              <Kv label={tr("fan")} value="{s.fanPct}%" />
+              <Kv label={tr("fan")} value={pcText(s.fanPct)} />
             {:else if s.fanRpm != null}
               <Kv label={tr("fan")} value="{s.fanRpm} rpm" />
             {/if}
@@ -131,7 +126,7 @@
       {/if}
     {:else}
       <div class="center"><Donut value={gpu.usage} color="var(--gpu)" size={72} /></div>
-      <Spark data={store.series[`gpu.${gpu.luid}.usage`] ?? []} times={store.times} color="var(--gpu)" max={100} fmt={percent} height={22} who="gpu" />
+      <Spark data={store.series[`gpu.${gpu.luid}.usage`] ?? []} times={store.times} color="var(--gpu)" max={100} fmt={pc} height={22} who="gpu" />
       <p class="sub c" use:tip={gpu.name}>{shortName(gpu.name)}</p>
       <div class="memrow">
         <div class="mh">

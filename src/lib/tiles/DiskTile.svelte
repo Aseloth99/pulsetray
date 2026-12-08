@@ -2,12 +2,12 @@
   import Tile from "../Tile.svelte";
   import Bar from "../Bar.svelte";
   import Kv from "../Kv.svelte";
-  import { lower, tr } from "../tr";
+  import { lower, tr, pc } from "../tr";
   import type { Key } from "../i18n";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
   import Icon from "../Icon.svelte";
   import OptionMenu from "../OptionMenu.svelte";
-  import { rate, pct, percent, size, sizePair, namesSize, celsius, trPossessive } from "../format";
+  import { rate, pct, size, sizePair, namesSize, celsius, trPossessive } from "../format";
   import { MAX_TABS, ownsMount, tabLabel, fullLabel, seriesPrefix, diskKey, findDisk } from "../disks";
   import type { QuickPick } from "../tiledetail";
   import { settings } from "../settings.svelte";
@@ -56,7 +56,7 @@
     const sp = seriesPrefix(sel);
     const color = "var(--disk)";
     return {
-      active: { series: `${sp}active`, fmt: percent, max: 100, label: tr("active"), color },
+      active: { series: `${sp}active`, fmt: pc, max: 100, label: tr("active"), color },
       read: { series: `${sp}read`, fmt: rate, bytes: true, floor: 1024, label: tr("read"), color },
       write: { series: `${sp}write`, fmt: rate, bytes: true, floor: 1024, label: tr("write"), color },
     };
@@ -125,7 +125,7 @@
 {#snippet pdRow(p: (typeof phys)[number])}
   <span class="pdh">
     <span class="pdn"><b>{p.letters || diskTab(p)}</b>{#if p.letters && modelOfDisk(p.index)}<em>{modelOfDisk(p.index)}</em>{/if}</span>
-    <span class="pda">{percent(p.active)}</span>
+    <span class="pda">{pc(p.active)}</span>
   </span>
   <Bar value={p.active} color="var(--disk)" height={5} />
   <span class="pdr">{tr("read")} {rate(p.read)} · {tr("write")} {rate(p.write)}</span>
@@ -139,7 +139,7 @@
   badge={!adv
     ? undefined
     : badgeKind === "active"
-      ? `${cur.active.toFixed(0)}% ${lower(tr("active"))}`
+      ? `${pc(cur.active)} ${lower(tr("active"))}`
       : badgeKind === "temp" && hottest
         ? celsius(hottest.tempC as number)
         : undefined}
@@ -194,7 +194,7 @@
     {#if kvShown}
       <div class="divider"></div>
       <div class="kv">
-        {#if show("active")}<Kv label={tr("active")} value={percent(cur.active)} title={sum} />{/if}
+        {#if show("active")}<Kv label={tr("active")} value={pc(cur.active)} title={sum} />{/if}
         {#if show("read")}<Kv label={tr("read")} value={rate(cur.read)} title={sum} />{/if}
         {#if show("write")}<Kv label={tr("write")} value={rate(cur.write)} title={sum} />{/if}
         {#if show("models")}
