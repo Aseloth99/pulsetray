@@ -8,6 +8,24 @@ export interface GpuRef {
   vramTotal: number;
 }
 
+/** What an NPU reports about its memory (see `Npu` in metrics.svelte.ts). */
+export interface NpuMemRef {
+  dedicatedUsed: number;
+  dedicatedTotal: number;
+  sharedUsed: number;
+  sharedTotal: number;
+}
+
+/**
+ * The memory an NPU works from: its own when it has a real amount (1 GiB or more, the rule the GPU tile uses), else
+ * shared system memory, which is what most NPUs use (like an integrated GPU).
+ */
+export function npuMem(n: NpuMemRef): { shared: boolean; used: number; total: number } {
+  return n.dedicatedTotal >= 1024 ** 3
+    ? { shared: false, used: n.dedicatedUsed, total: n.dedicatedTotal }
+    : { shared: true, used: n.sharedUsed, total: n.sharedTotal };
+}
+
 /** The GPU worth showing as "the" GPU: the one with the most dedicated memory (dGPU over iGPU). */
 export function primaryGpu<T extends GpuRef>(gpus: T[]): T | undefined {
   return gpus.reduce<T | undefined>((best, g) => (!best || g.vramTotal > best.vramTotal ? g : best), undefined);

@@ -355,11 +355,13 @@ fn set_features(
     state: AppStateRef<'_>,
     processes: bool,
     gpu: bool,
+    npu: Option<bool>,
     battery: bool,
     wifi: bool,
     ping: bool,
 ) {
-    *state.features.lock().unwrap() = Features { processes, gpu, battery, wifi, ping, alerts: false };
+    let npu = npu.unwrap_or(false);
+    *state.features.lock().unwrap() = Features { processes, gpu, npu, battery, wifi, ping, alerts: false };
 }
 
 #[tauri::command]

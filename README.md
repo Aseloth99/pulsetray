@@ -25,7 +25,7 @@ PulseTray sits in the tray and costs next to nothing until you open it. A click 
 
 ## Highlights
 
-- **Ten tiles** (CPU, Memory, GPU, Network, Disk, Battery, Latency, Wi-Fi, Top Apps, System) in a Classic view and a more detailed Advanced view. Tiles that make no sense on your PC (a battery on a desktop, Wi-Fi without an adapter, a GPU without counters) do not appear, and Settings says why.
+- **Ten tiles** (CPU, Memory, GPU, Network, Disk, Battery, Latency, Wi-Fi, Top Apps, System; plus an NPU tile on PCs that have one) in a Classic view and a more detailed Advanced view. Tiles that make no sense on your PC (a battery on a desktop, Wi-Fi without an adapter, a GPU without counters) do not appear, and Settings says why.
 - **No administrator rights for the sensors.** Everything comes from interfaces Windows already offers (performance counters, the graphics kernel's performance interface, NVIDIA's NVML when the driver ships it, the WLAN API, battery and storage IOCTLs). The two exceptions are in [Sensors](#sensors-what-is-there-what-is-not).
 - **Charts that also cover the time the panel was closed**, up to one hour, plus "who caused that peak?" (hover a CPU, memory, disk or GPU chart).
 - **Mini Gauge:** a small always-on-top card on the desktop with FPS, CPU, GPU, RAM, network and disk. It never takes focus and hides during full-screen apps.
@@ -48,6 +48,7 @@ PulseTray sits in the tray and costs next to nothing until you open it. A click 
 | CPU | load, clock | model, cores and threads, base clock, cache, temperature, per-core bars (hover for load and clock) |
 | Memory | RAM and virtual memory (page file) rings | available, cached, committed memory, memory type, speed, modules, maker |
 | GPU | load, memory | core and memory clock, temperature, fan, power (NVIDIA), one tab per GPU |
+| NPU | load, shared memory | model, the apps using the NPU, load and memory charts; only on PCs that have an NPU |
 | Network | speed, today's total | adapter, IP address, link speed, today / session / since-boot table |
 | Disk | space used (red above 90 %), read and write speed | active time, all drives, activity, read and write of every physical disk (tabs, or a list when there are many), physical disk models, drive health |
 | Battery | charge, power, time to full or empty | health, remaining energy (Wh), voltage, cycle count, power and charge charts; the clock icon in the header opens the battery history |

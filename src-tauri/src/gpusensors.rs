@@ -16,7 +16,8 @@ use windows::Wdk::Graphics::Direct3D::{
     D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, D3DKMT_ADAPTERADDRESS,
     D3DKMT_ADAPTER_PERFDATA,
     D3DKMT_CLOSEADAPTER, D3DKMT_NODE_PERFDATA, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO,
-    KMTQAITYPE_ADAPTERADDRESS, KMTQAITYPE_ADAPTERPERFDATA, KMTQAITYPE_NODEPERFDATA,
+    D3DKMT_SEGMENTSIZEINFO, KMTQAITYPE_ADAPTERADDRESS, KMTQAITYPE_ADAPTERPERFDATA, KMTQAITYPE_GETSEGMENTSIZE,
+    KMTQAITYPE_NODEPERFDATA,
 };
 use windows::Win32::Foundation::{FreeLibrary, HMODULE, LUID};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -64,6 +65,22 @@ pub fn pci_address(luid: &str) -> Option<(u32, u32, u32)> {
         let ok = query(open.hAdapter, KMTQAITYPE_ADAPTERADDRESS, &mut a);
         let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: open.hAdapter });
         ok.then_some((a.BusNumber, a.DeviceNumber, a.FunctionNumber))
+    }
+}
+
+/// An adapter's memory sizes as Task Manager shows them: (dedicated, shared) bytes. For an NPU, whose size DXGI
+/// can't tell (it lists graphics adapters only).
+pub fn segment_sizes(luid: &str) -> Option<(u64, u64)> {
+    let l = parse_luid(luid)?;
+    unsafe {
+        let mut open = D3DKMT_OPENADAPTERFROMLUID { AdapterLuid: l, hAdapter: 0 };
+        if D3DKMTOpenAdapterFromLuid(&mut open).0 < 0 {
+            return None;
+        }
+        let mut seg: D3DKMT_SEGMENTSIZEINFO = std::mem::zeroed();
+        let ok = query(open.hAdapter, KMTQAITYPE_GETSEGMENTSIZE, &mut seg);
+        let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: open.hAdapter });
+        ok.then_some((seg.DedicatedVideoMemorySize, seg.SharedSystemMemorySize))
     }
 }
 

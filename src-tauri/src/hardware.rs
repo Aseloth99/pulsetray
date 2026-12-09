@@ -73,6 +73,106 @@ pub struct Hardware {
     pub adapters: Vec<AdapterStatic>,
 }
 
+/// An NPU (Device Manager: "Neural processors"). Its load and memory are in the same `GPU Engine` / `GPU Adapter
+/// Memory` counters as a GPU's, under its own LUID, which is how Task Manager shows it.
+#[derive(Serialize, Clone, Default, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NpuStatic {
+    /// The counters' form, like `GpuStatic::luid`.
+    pub luid: String,
+    pub name: String,
+    pub dedicated_total: u64,
+    pub shared_total: u64,
+}
+
+/// The counters' name of an adapter LUID: `luid_0x00000000_0x000145a3` (high part first).
+pub fn luid_key(high: u32, low: u32) -> String {
+    format!("luid_0x{high:08x}_0x{low:08x}")
+}
+
+/// The LUID property of an NPU device as stored by Windows (8 bytes, low part first) -> the counters' name.
+fn luid_from_bytes(b: &[u8]) -> Option<String> {
+    let b: [u8; 8] = b.get(..8)?.try_into().ok()?;
+    let v = u64::from_le_bytes(b);
+    (v != 0).then(|| luid_key((v >> 32) as u32, v as u32))
+}
+
+/// A device property string (UTF-16, zero-terminated) -> trimmed text.
+fn utf16_text(b: &[u8]) -> String {
+    let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+    String::from_utf16_lossy(&units).trim().to_string()
+}
+
+/// The NPUs Windows has a driver for: devices of the "Neural processors" class (ComputeAccelerator) that carry an
+/// adapter LUID, the way Task Manager finds them. Empty on a PC without one (most PCs), which hides the NPU tile.
+pub fn npus() -> Vec<NpuStatic> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::GUID_DEVCLASS_COMPUTEACCELERATOR;
+    adapters_of_class(&GUID_DEVCLASS_COMPUTEACCELERATOR)
+        .into_iter()
+        .map(|(luid, name)| {
+            let (dedicated_total, shared_total) = crate::gpusensors::segment_sizes(&luid).unwrap_or((0, 0));
+            NpuStatic { luid, name, dedicated_total, shared_total }
+        })
+        .collect()
+}
+
+/// The present devices of one device class that carry an adapter LUID (DEVPKEY_GPU_LUID), as (counters' LUID name,
+/// device name). NPUs for the app; display adapters for the test that checks the reading against DXGI.
+fn adapters_of_class(class: &windows::core::GUID) -> Vec<(String, String)> {
+    use windows::core::GUID;
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDevicePropertyW,
+        DIGCF_PRESENT, SP_DEVINFO_DATA,
+    };
+    use windows::Win32::Devices::Properties::{DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName, DEVPROPTYPE};
+    use windows::Win32::Foundation::DEVPROPKEY;
+    // DEVPKEY_GPU_LUID (devpkey.h; not in the windows crate).
+    const DEVPKEY_GPU_LUID: DEVPROPKEY =
+        DEVPROPKEY { fmtid: GUID::from_u128(0x60b193cb_5276_4d0f_96fc_f173abad3ec6), pid: 2 };
+
+    let mut out: Vec<(String, String)> = Vec::new();
+    unsafe {
+        let Ok(set) = SetupDiGetClassDevsW(Some(class), windows::core::PCWSTR::null(), None, DIGCF_PRESENT) else {
+            return out;
+        };
+        let prop = |data: &SP_DEVINFO_DATA, key: &DEVPROPKEY| -> Option<Vec<u8>> {
+            let mut kind = DEVPROPTYPE::default();
+            let mut buf = vec![0u8; 512];
+            let mut need = 0u32;
+            SetupDiGetDevicePropertyW(set, data, key, &mut kind, Some(&mut buf), Some(&mut need), 0).ok()?;
+            buf.truncate(need as usize);
+            Some(buf)
+        };
+        let mut i = 0;
+        loop {
+            let mut data = SP_DEVINFO_DATA { cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            if SetupDiEnumDeviceInfo(set, i, &mut data).is_err() {
+                break;
+            }
+            i += 1;
+            // Without the LUID its counters can't be found: nothing to show.
+            let Some(luid) = prop(&data, &DEVPKEY_GPU_LUID).and_then(|b| luid_from_bytes(&b)) else { continue };
+            if out.iter().any(|(l, _)| *l == luid) {
+                continue;
+            }
+            let name = [&DEVPKEY_Device_FriendlyName, &DEVPKEY_Device_DeviceDesc]
+                .into_iter()
+                .filter_map(|k| prop(&data, k).map(|b| utf16_text(&b)))
+                .find(|s| !s.is_empty())
+                .unwrap_or_else(|| "NPU".to_string());
+            out.push((luid, name));
+        }
+        let _ = SetupDiDestroyDeviceInfoList(set);
+    }
+    out
+}
+
+/// The GPU list without the adapters that are NPUs (in case DXGI ever lists one: it would be shown twice).
+pub fn without_npus(mut gpus: Vec<GpuStatic>, npus: &[NpuStatic]) -> Vec<GpuStatic> {
+    gpus.retain(|g| !npus.iter().any(|n| n.luid == g.luid));
+    gpus
+}
+
 /// GPUs through DXGI: accurate VRAM size (WMI caps AdapterRAM at 4 GB) and the LUID used by the counters.
 pub fn dxgi_gpus() -> Vec<GpuStatic> {
     let mut out = Vec::new();
@@ -87,10 +187,7 @@ pub fn dxgi_gpus() -> Vec<GpuStatic> {
             }
             let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
             out.push(GpuStatic {
-                luid: format!(
-                    "luid_0x{:08x}_0x{:08x}",
-                    d.AdapterLuid.HighPart as u32, d.AdapterLuid.LowPart
-                ),
+                luid: luid_key(d.AdapterLuid.HighPart as u32, d.AdapterLuid.LowPart),
                 name: String::from_utf16_lossy(&d.Description[..end]).trim().to_string(),
                 vram_total: d.DedicatedVideoMemory as u64,
                 shared_total: d.SharedSystemMemory as u64,
@@ -368,6 +465,67 @@ mod tests {
     fn dump() {
         let hw = load();
         println!("{}", serde_json::to_string_pretty(&hw).unwrap());
+    }
+
+    #[test]
+    fn an_npu_luid_property_becomes_the_counters_name() {
+        // LUID { LowPart: 0x000145a3, HighPart: 0 } as Windows stores it (8 bytes, low part first)
+        let b = [0xa3, 0x45, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(luid_from_bytes(&b).as_deref(), Some("luid_0x00000000_0x000145a3"));
+        let high = [0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00];
+        assert_eq!(luid_from_bytes(&high).as_deref(), Some("luid_0x00000002_0x00000001"));
+        // the same text DXGI's LUIDs get (the counters are matched on it)
+        assert_eq!(luid_key(0, 0x145a3), "luid_0x00000000_0x000145a3");
+        assert_eq!(luid_from_bytes(&[0u8; 8]), None, "no LUID");
+        assert_eq!(luid_from_bytes(&b[..4]), None, "too short");
+    }
+
+    #[test]
+    fn device_names_are_read_up_to_the_end_mark() {
+        let mut b: Vec<u8> = "Intel(R) AI Boost ".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        b.extend_from_slice(&[0, 0, 0x41, 0]);
+        assert_eq!(utf16_text(&b), "Intel(R) AI Boost");
+        assert_eq!(utf16_text(&[]), "");
+    }
+
+    #[test]
+    fn an_npu_is_never_also_listed_as_a_gpu() {
+        let gpu = |l: &str| GpuStatic { luid: l.into(), name: l.into(), ..Default::default() };
+        let npu = NpuStatic { luid: "luid_n".into(), name: "NPU".into(), ..Default::default() };
+        let out = without_npus(vec![gpu("luid_g"), gpu("luid_n")], &[npu]);
+        assert_eq!(out.iter().map(|g| g.luid.as_str()).collect::<Vec<_>>(), ["luid_g"]);
+        assert_eq!(without_npus(vec![gpu("luid_g")], &[]).len(), 1);
+    }
+
+    #[test]
+    fn the_luid_property_matches_what_dxgi_says() {
+        // The NPU is found through the same device property as a display adapter has; on a PC with a graphics card
+        // that reading must give the very LUIDs DXGI (and so the counters) use. Read-only.
+        use windows::Win32::Devices::DeviceAndDriverInstallation::GUID_DEVCLASS_DISPLAY;
+        let devices = adapters_of_class(&GUID_DEVCLASS_DISPLAY);
+        let dxgi = dxgi_gpus();
+        let known: Vec<&String> = dxgi.iter().flat_map(|g| std::iter::once(&g.luid).chain(g.alias_luids.iter())).collect();
+        println!("display devices: {devices:?}
+DXGI: {known:?}");
+        for (luid, name) in &devices {
+            assert!(known.contains(&luid), "{name} ({luid}) is not one of DXGI's adapters {known:?}");
+        }
+        if !dxgi.is_empty() {
+            assert!(!devices.is_empty(), "a graphics card but no display device with a LUID");
+            // ... and the memory sizes the NPU tile shows come from the same adapter query as Task Manager's.
+            let sizes: Vec<_> = devices.iter().map(|(l, _)| crate::gpusensors::segment_sizes(l)).collect();
+            println!("sizes: {sizes:?}");
+            assert!(sizes.iter().flatten().any(|&(d, s)| d > 0 || s > 0), "no adapter reported its memory");
+        }
+    }
+
+    #[test]
+    fn live_npus_have_a_luid_and_a_name() {
+        // Read-only: whatever this PC has (most have none, which hides the tile).
+        for n in npus() {
+            assert!(n.luid.starts_with("luid_0x"), "{n:?}");
+            assert!(!n.name.is_empty(), "{n:?}");
+        }
     }
 
     #[test]

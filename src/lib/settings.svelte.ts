@@ -2,6 +2,7 @@ import type { Lang } from "./i18n";
 import { DETAIL, cleanDetails, defaultCharts, storableCharts, type Detail } from "./tiledetail";
 import { detectSystemLang, normalizeLangPref, normalizeTheme, resolveLang, type LangPref, type ThemeMode } from "./prefs";
 import { validGpuKey } from "./gpus";
+import { placeMissing } from "./tileorder";
 import { LHM_DEFAULT_PORT, cleanPort } from "./sensors";
 
 export type { LangPref, ThemeMode };
@@ -31,6 +32,7 @@ export type TileId =
   | "network"
   | "disk"
   | "gpu"
+  | "npu"
   | "sensors"
   | "battery"
   | "ping"
@@ -42,6 +44,7 @@ export const ALL_TILES: TileId[] = [
   "cpu",
   "memory",
   "gpu",
+  "npu",
   "sensors",
   "network",
   "disk",
@@ -184,15 +187,17 @@ export type ViewMode = "classic" | "advanced";
 export type TileSets = Record<ViewMode, TileEntry[]>;
 
 /** Known ids only, each once (a duplicate would break the keyed lists in Settings), stored order kept, tiles added in
- *  newer versions appended; an older default order is replaced (visibility kept). */
+ *  newer versions placed right after the tile they follow in the default order (the NPU after the GPU) or at the end;
+ *  an older default order is replaced (visibility kept). */
 function cleanTiles(raw: unknown, base: TileEntry[], orderVersion: number | undefined): TileEntry[] {
   const list = Array.isArray(raw) ? (raw as TileEntry[]) : [];
-  const known = list
-    .filter((x, i, all) => x && ALL_TILES.includes(x.id) && all.findIndex((y) => y && y.id === x.id) === i)
-    .map((x) => ({ id: x.id, visible: x.visible !== false }));
-  for (const t of base) {
-    if (!known.some((x) => x.id === t.id)) known.push({ ...t });
-  }
+  const known = placeMissing(
+    list
+      .filter((x, i, all) => x && ALL_TILES.includes(x.id) && all.findIndex((y) => y && y.id === x.id) === i)
+      .map((x) => ({ id: x.id, visible: x.visible !== false })),
+    base,
+    ALL_TILES,
+  );
   if (orderVersion !== ORDER_VERSION) {
     known.sort((a, b) => ALL_TILES.indexOf(a.id) - ALL_TILES.indexOf(b.id));
     // v4: the System tile is off by default now.
@@ -418,9 +423,11 @@ class Settings {
     return this.tileSets[this.advanced ? "advanced" : "classic"];
   }
 
-  move(mode: ViewMode, index: number, delta: -1 | 1) {
+  /** Moves a tile one place up or down; `skip`: tiles not listed in Settings (no NPU here) are stepped over. */
+  move(mode: ViewMode, index: number, delta: -1 | 1, skip?: (id: TileId) => boolean) {
     const list = this.tileSets[mode];
-    const j = index + delta;
+    let j = index + delta;
+    while (j >= 0 && j < list.length && skip?.(list[j].id)) j += delta;
     if (j < 0 || j >= list.length) return;
     const next = [...list];
     [next[index], next[j]] = [next[j], next[index]];

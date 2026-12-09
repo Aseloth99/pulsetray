@@ -25,7 +25,7 @@ PulseTray tepside durur ve siz açana kadar neredeyse hiçbir şeye mal olmaz. S
 
 ## Öne çıkanlar
 
-- **On kutucuk** (İşlemci, Bellek, Ekran kartı, Ağ, Disk, Pil, Gecikme, Wi-Fi, Uygulamalar, Sistem), Klasik görünümde ve daha ayrıntılı Gelişmiş görünümde. Bilgisayarınızda anlamı olmayan kutucuklar (masaüstünde pil, bağdaştırıcısı olmayan makinede Wi-Fi, sayacı olmayan ekran kartı) hiç görünmez; Ayarlar nedenini yazar.
+- **On kutucuk** (İşlemci, Bellek, Ekran kartı, Ağ, Disk, Pil, Gecikme, Wi-Fi, Uygulamalar, Sistem; NPU'su olan bilgisayarda bir de NPU), Klasik görünümde ve daha ayrıntılı Gelişmiş görünümde. Bilgisayarınızda anlamı olmayan kutucuklar (masaüstünde pil, bağdaştırıcısı olmayan makinede Wi-Fi, sayacı olmayan ekran kartı) hiç görünmez; Ayarlar nedenini yazar.
 - **Sensörler için yönetici hakkı gerekmez.** Her şey Windows'un zaten sunduğu arayüzlerden gelir (performans sayaçları, grafik çekirdeğinin performans arayüzü, sürücüsü getiriyorsa NVIDIA'nın NVML'i, WLAN API'si, pil ve depolama IOCTL'leri). İki istisna [Sensörler](#sensörler-neler-var-neler-yok) bölümünde.
 - **Panel kapalıyken de kaydedilen grafikler**, 1 saate kadar; ayrıca "Bu tepe kimdi?" (işlemci, bellek, disk ya da ekran kartı grafiğinin üzerine gelin).
 - **Mini Gösterge:** masaüstünde her zaman üstte duran küçük bir kart (FPS, CPU, GPU, RAM, ağ, disk). Odak çalmaz, tam ekran uygulamalarda gizlenir.
@@ -49,6 +49,7 @@ PulseTray tepside durur ve siz açana kadar neredeyse hiçbir şeye mal olmaz. S
 | İşlemci | yük, hız | model, çekirdek ve iş parçacığı sayısı, taban hız, önbellek, sıcaklık, çekirdek başına çubuklar (üzerine gelince yük ve hız) |
 | Bellek | RAM ve sanal bellek (sayfa dosyası) halkaları | kullanılabilir, önbellek, ayrılan bellek, bellek türü, hızı, modülleri, üreticisi |
 | Ekran kartı | yük, bellek | çekirdek ve bellek hızı, sıcaklık, fan, güç (NVIDIA), her ekran kartı için ayrı sekme |
+| NPU | yük, paylaşılan bellek | model, NPU'yu kullanan uygulamalar, yük ve bellek grafikleri; yalnızca NPU'su olan bilgisayarlarda görünür |
 | Ağ | hız, bugünkü toplam | bağdaştırıcı, IP, bağlantı hızı, bugün / oturum / açılıştan beri tablosu |
 | Disk | doluluk (%90 üstü kırmızı), okuma ve yazma hızı | etkinlik süresi, tüm sürücüler, her fiziksel diskin etkinliği, okuması ve yazması (sekmeler; çok diskte liste), fiziksel disk modelleri, disk sağlığı |
 | Pil | şarj, güç, dolma ya da bitme süresi | sağlık, kalan enerji (Wh), voltaj, döngü sayısı, güç ve şarj grafikleri; başlıktaki saat simgesi pil geçmişini açar |

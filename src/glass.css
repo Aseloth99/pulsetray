@@ -30,6 +30,7 @@
   --disk: #ea8526;
   --bat: #2bb258;
   --gpu: #de4a7e;
+  --npu: #bf8f0a;
   --danger: #dc4a42;
   --ok-text: #11613a;
   --net-text: #0a6350;
@@ -100,6 +101,7 @@
   --disk: #ffb46c;
   --bat: #5edc8a;
   --gpu: #ff83ae;
+  --npu: #f5cf5a;
   --danger: #ff6b62;
   --ok-text: var(--bat);
   --net-text: var(--net);

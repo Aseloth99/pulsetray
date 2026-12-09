@@ -1,7 +1,7 @@
 use crate::battery::{self, BatteryDetail};
 use crate::diskhealth::{self, DiskHealth};
 use crate::gpusensors::{self, GpuSensors};
-use crate::hardware::{self, GpuStatic};
+use crate::hardware::{self, GpuStatic, NpuStatic};
 use crate::pdh::{Pdh, PhysDisk};
 use crate::procs::ProcTable;
 use crate::usage::{Counters, UsageStore};
@@ -52,6 +52,19 @@ pub struct GpuNow {
     pub sensors: GpuSensors,
 }
 
+/// An NPU right now (see `hardware::NpuStatic`): its load (busiest engine, like a GPU's) and memory in use.
+#[derive(Serialize, Clone, Default, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NpuNow {
+    pub luid: String,
+    pub name: String,
+    pub usage: f32,
+    pub dedicated_used: u64,
+    pub dedicated_total: u64,
+    pub shared_used: u64,
+    pub shared_total: u64,
+}
+
 #[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct NetAdapterNow {
@@ -69,6 +82,8 @@ pub struct ProcInfo {
     /// Disk I/O in bytes per second.
     pub disk: f64,
     pub gpu: f32,
+    /// Load on the NPU (0 on a PC without one).
+    pub npu: f32,
     pub count: u32,
     /// Every process of this name (the list groups them), for "open file location" / "end task".
     pub pids: Vec<u32>,
@@ -137,6 +152,8 @@ pub struct Metrics {
     pub disk_health: Vec<DiskHealth>,
     // GPU / battery / Wi-Fi / processes / system
     pub gpus: Vec<GpuNow>,
+    /// The NPUs (empty on a PC without one: the NPU tile is not shown then).
+    pub npus: Vec<NpuNow>,
     pub battery: Battery,
     pub wifi: Option<WifiInfo>,
     /// Is there a Wi-Fi adapter at all? Known even while the Wi-Fi tile is off and `wifi` is not read.
@@ -149,6 +166,8 @@ pub struct Metrics {
     pub top_gpu: Vec<ProcInfo>,
     /// `top_gpu` per adapter, in the order of `gpus`; only with two or more GPUs (empty otherwise).
     pub top_gpu_by_adapter: Vec<AdapterProcs>,
+    /// The apps using the NPU, busiest first (only apps with some load; empty without an NPU).
+    pub top_npu: Vec<ProcInfo>,
     /// The top lists were measured in this sample (they cover the time since the previous measurement).
     #[serde(skip)]
     pub procs_sampled: bool,
@@ -171,6 +190,8 @@ pub struct Metrics {
 pub struct Features {
     pub processes: bool,
     pub gpu: bool,
+    /// The NPU tile is on screen (its load comes from the same counters as the GPU's).
+    pub npu: bool,
     pub battery: bool,
     pub wifi: bool,
     pub ping: bool,
@@ -200,11 +221,14 @@ struct Cache {
     cpu_temp_src: &'static str,
     cpu_power_src: &'static str,
     gpus: Vec<GpuNow>,
+    npus: Vec<NpuNow>,
     /// The last answer of LibreHardwareMonitor (copied every tick, see lhm.rs).
     sensors: crate::lhm::Report,
     gpu_pids: HashMap<u32, f32>,
     /// The same per listed adapter (see `adapter_pids`); empty with fewer than two GPUs.
     gpu_adapter_pids: Vec<(String, HashMap<u32, f32>)>,
+    /// Per-process load on the NPUs (read with the GPU counters).
+    npu_pids: HashMap<u32, f32>,
     battery_detail: Option<BatteryDetail>,
     wifi: Option<WifiInfo>,
     wifi_present: bool,
@@ -215,6 +239,7 @@ struct Cache {
     top_disk: Vec<ProcInfo>,
     top_gpu: Vec<ProcInfo>,
     top_gpu_by_adapter: Vec<AdapterProcs>,
+    top_npu: Vec<ProcInfo>,
     procs_sampled: bool,
     procs_gpu_fresh: bool,
     /// When the per-process GPU loads were last read.
@@ -227,6 +252,8 @@ pub struct Sampler {
     disks: Disks,
     pdh: Option<Pdh>,
     gpus: Vec<GpuStatic>,
+    /// NPUs ("Neural processors"); listed again together with the GPUs (see `gpu_list_stale`).
+    npus: Vec<NpuStatic>,
     usage: UsageStore,
     /// When the PC was started (unix seconds), read once: "now minus the uptime" wobbles by a second between readings.
     boot_time: u64,
@@ -351,6 +378,48 @@ fn worth_probing(usage: f32, dedicated_used: u64) -> bool {
     usage > 0.0 || dedicated_used > 0
 }
 
+/// The per-process loads from the counters' per-adapter list, split into GPU work (every adapter that is not an
+/// NPU, also ones the GPU list doesn't know yet) and NPU work; each is the busiest engine the process uses there
+/// (see `pdh::engine_loads`). Task Manager keeps the two apart too: an app running a model on the NPU isn't busy
+/// on the GPU.
+fn split_pids(by_adapter: &crate::pdh::AdapterPids, npus: &[NpuStatic]) -> (HashMap<u32, f32>, HashMap<u32, f32>) {
+    let (mut gpu, mut npu): (HashMap<u32, f32>, HashMap<u32, f32>) = (HashMap::new(), HashMap::new());
+    for (luid, pids) in by_adapter {
+        let into = if npus.iter().any(|n| &n.luid == luid) { &mut npu } else { &mut gpu };
+        for (&pid, &v) in pids {
+            let e = into.entry(pid).or_default();
+            *e = e.max(v);
+        }
+    }
+    (gpu, npu)
+}
+
+/// The NPUs with what the counters say about them (no counters yet: 0 % and nothing in use).
+fn npus_now(npus: &[NpuStatic], counters: &HashMap<String, crate::pdh::GpuCounters>) -> Vec<NpuNow> {
+    npus.iter()
+        .map(|n| {
+            let k = counters.get(&n.luid).copied().unwrap_or_default();
+            NpuNow {
+                luid: n.luid.clone(),
+                name: n.name.clone(),
+                usage: k.usage,
+                dedicated_used: k.dedicated_used,
+                dedicated_total: n.dedicated_total,
+                shared_used: k.shared_used,
+                shared_total: n.shared_total,
+            }
+        })
+        .collect()
+}
+
+/// The apps that use the NPU, busiest first; the ones that don't are left out.
+fn npu_tops(all: &[ProcInfo]) -> Vec<ProcInfo> {
+    let mut v: Vec<ProcInfo> = all.iter().filter(|p| p.npu > 0.0).cloned().collect();
+    v.sort_by(|a, b| b.npu.total_cmp(&a.npu));
+    v.truncate(TOP_APPS);
+    v
+}
+
 /// Virtual / non-physical interfaces would double count traffic (WSL, VMs, VPN taps, Bluetooth PAN).
 fn is_virtual(name: &str) -> bool {
     let n = name.to_lowercase();
@@ -382,14 +451,18 @@ impl Sampler {
                 .with_cpu(CpuRefreshKind::everything())
                 .with_memory(MemoryRefreshKind::everything()),
         );
-        let gpus = hardware::dxgi_gpus();
+        let npus = hardware::npus();
+        let gpus = hardware::without_npus(hardware::dxgi_gpus(), &npus);
         let nvidia_names = nvidia_names_of(&gpus);
+        // The NPU tile (and its place in Settings) is known before the first counter read.
+        let cache = Cache { npus: npus_now(&npus, &HashMap::new()), ..Cache::default() };
         Self {
             sys,
             networks: Networks::new_with_refreshed_list(),
             disks: Disks::new_with_refreshed_list_specifics(DiskRefreshKind::everything()),
             pdh: Pdh::new(),
             gpus,
+            npus,
             usage: UsageStore::load(data_dir),
             boot_time: System::boot_time(),
             session: (0, 0),
@@ -403,7 +476,7 @@ impl Sampler {
             gpu_relist_wait: GPU_RELIST_MIN,
             cpu_temp_filter: StaticSensor::new(),
             tick: 0,
-            cache: Cache::default(),
+            cache,
             physical_cores: System::physical_core_count().unwrap_or(0),
         }
     }
@@ -517,6 +590,7 @@ impl Sampler {
             phys_disks: c.phys_disks.clone(),
             disk_health: c.disk_health.clone(),
             gpus,
+            npus: c.npus.clone(),
             battery: read_battery(c.battery_detail.clone()),
             wifi: c.wifi.clone(),
             wifi_present: c.wifi_present,
@@ -526,6 +600,7 @@ impl Sampler {
             top_disk: c.top_disk.clone(),
             top_gpu: c.top_gpu.clone(),
             top_gpu_by_adapter: c.top_gpu_by_adapter.clone(),
+            top_npu: c.top_npu.clone(),
             procs_sampled,
             procs_gpu_fresh: procs_sampled && c.procs_gpu_fresh,
             process_count: c.perf.0,
@@ -619,12 +694,17 @@ impl Sampler {
         // Hidden ticks are 2 s apart already; on screen the slow parts run every other (1 s) tick.
         let every2 = !visible || tick % 2 == 0;
 
-        // GPU counters (hundreds of PDH instances): only if something shows them (per-app GPU: on screen only).
-        if (f.gpu || (visible && f.processes)) && every2 {
+        // GPU counters (hundreds of PDH instances): only if something shows them (per-app GPU: on screen only). The
+        // NPU's load is in the same counters.
+        let npu = f.npu && !self.npus.is_empty();
+        if (f.gpu || npu || (visible && f.processes)) && every2 {
             if let Some(p) = &self.pdh {
                 p.collect_gpu();
                 let (counters, pids, by_adapter) = p.gpus();
-                if f.gpu {
+                // Without an NPU every adapter is a GPU (the usual case: nothing to split).
+                let (pids, npu_pids) =
+                    if self.npus.is_empty() { (pids, HashMap::new()) } else { split_pids(&by_adapter, &self.npus) };
+                if f.gpu || npu {
                     let ids: HashSet<String> = counters.keys().cloned().collect();
                     let stale = gpu_list_stale(self.counter_luids.as_ref(), &ids, all_have_counters(&self.gpus, &ids));
                     if !stale {
@@ -633,7 +713,14 @@ impl Sampler {
                         let (fresh, wait) = relist_gpus(&self.gpus, self.gpu_relist_wait);
                         self.gpu_relist_wait = wait;
                         self.gpu_relist_at = Instant::now() + wait;
+                        // An NPU whose driver came after start-up shows up the same way (new LUIDs).
+                        let npus = hardware::npus();
+                        if npus != self.npus {
+                            self.gpus = hardware::without_npus(std::mem::take(&mut self.gpus), &npus);
+                            self.npus = npus;
+                        }
                         if let Some(fresh) = fresh {
+                            let fresh = hardware::without_npus(fresh, &self.npus);
                             self.nvidia_names = nvidia_names_of(&fresh);
                             self.gpus = fresh;
                         }
@@ -641,6 +728,8 @@ impl Sampler {
                     }
                 }
                 c.gpu_pids = pids;
+                c.npu_pids = npu_pids;
+                c.npus = npus_now(&self.npus, &counters);
                 c.gpu_adapter_pids = adapter_pids(&self.gpus, &by_adapter);
                 c.gpu_pids_at = Some(Instant::now());
                 c.gpus = self
@@ -707,6 +796,7 @@ impl Sampler {
                     e.disk += p.disk;
                     if gpu_fresh {
                         e.gpu += c.gpu_pids.get(&p.pid).copied().unwrap_or(0.0);
+                        e.npu = (e.npu + c.npu_pids.get(&p.pid).copied().unwrap_or(0.0)).min(100.0);
                     }
                     e.count += 1;
                     e.pids.push(p.pid);
@@ -726,6 +816,7 @@ impl Sampler {
                 c.top_disk = top(|p| p.disk);
                 c.top_gpu = top(|p| p.gpu as f64);
                 c.top_gpu_by_adapter = if gpu_fresh { adapter_tops(&all, &c.gpu_adapter_pids) } else { Vec::new() };
+                c.top_npu = if gpu_fresh && !self.npus.is_empty() { npu_tops(&all) } else { Vec::new() };
                 c.procs_sampled = true;
                 c.procs_gpu_fresh = gpu_fresh;
             }
@@ -1000,7 +1091,7 @@ mod bench {
         let path = std::env::var("PULSETRAY_DUMP").expect("PULSETRAY_DUMP names the output file");
         let secs: usize = std::env::var("PULSETRAY_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(15);
         let mut s = Sampler::new(None);
-        let all = Features { processes: true, gpu: true, battery: true, wifi: true, ping: false, alerts: true };
+        let all = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: false, alerts: true };
         let mut m = s.sample(true, all);
         let mut series = Vec::new();
         for _ in 0..secs {
@@ -1030,7 +1121,7 @@ mod bench {
     #[ignore = "timing benchmark: run with --ignored --nocapture"]
     fn sample_cost() {
         let mut s = Sampler::new(None);
-        let all = Features { processes: true, gpu: true, battery: true, wifi: true, ping: true, alerts: true };
+        let all = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: true, alerts: true };
         let none = Features::default();
         for (name, vis, f) in [
             ("hidden/no tiles", false, none),

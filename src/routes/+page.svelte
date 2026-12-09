@@ -16,6 +16,7 @@
   import NetworkTile from "#lib/tiles/NetworkTile.svelte";
   import DiskTile from "#lib/tiles/DiskTile.svelte";
   import GpuTile from "#lib/tiles/GpuTile.svelte";
+  import NpuTile from "#lib/tiles/NpuTile.svelte";
   import SensorsTile from "#lib/tiles/SensorsTile.svelte";
   import BatteryTile from "#lib/tiles/BatteryTile.svelte";
   import ProcessesTile from "#lib/tiles/ProcessesTile.svelte";
@@ -93,14 +94,19 @@
    * been showing stays until its data has been missing for several updates in a row.
    */
   const GONE_AFTER = 4;
-  const missing = { battery: 0, gpu: 0, wifi: 0 };
-  let present = $state({ battery: false, gpu: false, wifi: false });
+  const missing = { battery: 0, gpu: 0, wifi: 0, npu: 0 };
+  let present = $state({ battery: false, gpu: false, wifi: false, npu: false });
   $effect(() => {
     const cur = m;
     if (!cur || view !== "main") return;
-    const now = { battery: cur.battery.present, gpu: cur.gpus.length > 0, wifi: cur.wifi != null || cur.wifiPresent === true };
+    const now = {
+      battery: cur.battery.present,
+      gpu: cur.gpus.length > 0,
+      wifi: cur.wifi != null || cur.wifiPresent === true,
+      npu: (cur.npus?.length ?? 0) > 0,
+    };
     untrack(() => {
-      for (const k of ["battery", "gpu", "wifi"] as const) {
+      for (const k of ["battery", "gpu", "wifi", "npu"] as const) {
         if (now[k]) {
           missing[k] = 0;
           if (!present[k]) present[k] = true;
@@ -131,12 +137,15 @@
     return key && sampled && !present[id as "battery" | "gpu" | "wifi"] ? key : undefined;
   }
 
+  /** Settings > Modules leaves out the NPU on a PC without one (most PCs): a module that can never show. */
+  const unlisted = (id: TileId) => id === "npu" && !present.npu;
+
   /** Tiles that currently have something to show. */
   const visibleTiles = $derived(
     settings.tiles
       .filter((x) => {
         if (!x.visible) return false;
-        if (x.id === "battery" || x.id === "gpu" || x.id === "wifi") return present[x.id];
+        if (x.id === "battery" || x.id === "gpu" || x.id === "wifi" || x.id === "npu") return present[x.id];
         return true;
       })
       .map((x) => x.id),
@@ -152,6 +161,7 @@
     cpu: [235, 340],
     memory: [265, 420],
     gpu: [255, 340],
+    npu: [225, 330],
     sensors: [190, 300],
     network: [265, 450],
     disk: [225, 245],
@@ -485,6 +495,7 @@
       processes: on("processes"),
       // the Temperatures tile shows the graphics card's temperature and fan too
       gpu: on("gpu") || on("sensors"),
+      npu: on("npu"),
       battery: on("battery"),
       wifi: on("wifi"),
       ping: settings.tiles.some((t) => t.id === "ping" && t.visible),
@@ -637,6 +648,8 @@
   );
   /** Settings > Modules: which view's set is being edited; opens on the view in use. */
   let modTab = $state<ViewMode>("classic");
+  /** The modules Settings lists, in order (the move buttons step over the rest). */
+  const listed = $derived(settings.tileSets[modTab].filter((t) => !unlisted(t.id)).map((t) => t.id));
   $effect(() => {
     if (view === "settings") untrack(() => (modTab = settings.advanced ? "advanced" : "classic"));
   });
@@ -869,6 +882,7 @@
     network: "network",
     disk: "disk",
     gpu: "gpu",
+    npu: "npu",
     sensors: "sensors",
     battery: "battery",
     ping: "ping",
@@ -959,6 +973,8 @@
     <DiskTile m={mm} adv={advMode} span={1} />
   {:else if id === "gpu"}
     <GpuTile m={mm} adv={advMode} span={1} />
+  {:else if id === "npu"}
+    <NpuTile m={mm} adv={advMode} span={1} />
   {:else if id === "sensors"}
     <SensorsTile m={mm} adv={advMode} span={1} />
   {:else if id === "battery"}
@@ -1212,6 +1228,7 @@
         </div>
         <p class="sub hint">{tr("modulesHint")}</p>
         {#each settings.tileSets[modTab] as tile, i (tile.id)}
+          {#if !unlisted(tile.id)}
           {@const missingHw = absent(tile.id)}
           <div class="row mod">
             <button
@@ -1241,13 +1258,13 @@
                 <Icon name="sliders" size={14} />
               </button>
             {/if}
-            <button class="icon-btn sm" disabled={i === 0} onclick={() => settings.move(modTab, i, -1)}>
+            <button class="icon-btn sm" disabled={tile.id === listed[0]} onclick={() => settings.move(modTab, i, -1, unlisted)}>
               <Icon name="up" size={14} />
             </button>
             <button
               class="icon-btn sm"
-              disabled={i === settings.tileSets[modTab].length - 1}
-              onclick={() => settings.move(modTab, i, 1)}
+              disabled={tile.id === listed[listed.length - 1]}
+              onclick={() => settings.move(modTab, i, 1, unlisted)}
             >
               <Icon name="down" size={14} />
             </button>
@@ -1381,6 +1398,7 @@
               <button class="small-btn wide" onclick={() => settings.resetDetail(tile.id)}>{tr("detailReset")}</button>
               </div>
             </div>
+          {/if}
           {/if}
         {/each}
       </section>

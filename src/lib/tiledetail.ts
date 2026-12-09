@@ -95,6 +95,24 @@ export const DETAIL: Record<string, DetailDef> = {
       ["none", "none"],
     ],
   },
+  npu: {
+    rows: [
+      ["model", "model"],
+      ["usage", "usage"],
+      ["memory", "npuMemory"],
+      ["apps", "npuApps"],
+    ],
+    badges: [
+      ["usage", "usage"],
+      ["memory", "npuMemory"],
+      ["none", "none"],
+    ],
+    charts: [
+      ["usage", "usage"],
+      ["memory", "npuMemory"],
+      ["none", "none"],
+    ],
+  },
   sensors: {
     rows: [
       ["cpu", "cpu"],

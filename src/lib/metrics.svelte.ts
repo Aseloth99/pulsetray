@@ -4,6 +4,7 @@ import { settings } from "./settings.svelte";
 
 export type { PhysDisk } from "./disks";
 import type { PhysDisk } from "./disks";
+import { npuMem } from "./gpus";
 export type { SensorReport } from "./sensors";
 import type { SensorReport } from "./sensors";
 
@@ -56,6 +57,17 @@ export interface Gpu {
   sensors: GpuSensors;
 }
 
+/** An NPU (Device Manager: "Neural processors"); most work from shared system memory, like an integrated GPU. */
+export interface Npu {
+  luid: string;
+  name: string;
+  usage: number;
+  dedicatedUsed: number;
+  dedicatedTotal: number;
+  sharedUsed: number;
+  sharedTotal: number;
+}
+
 export interface Proc {
   name: string;
   cpu: number;
@@ -63,6 +75,8 @@ export interface Proc {
   /** Disk I/O in bytes per second. */
   disk: number;
   gpu: number;
+  /** Load on the NPU (0 on a PC without one). */
+  npu?: number;
   count: number;
   /** Every process of this name (the list groups them). */
   pids: number[];
@@ -202,6 +216,8 @@ export interface Metrics {
   /** Temperature / wear per physical drive (diskhealth.rs); empty when no drive reports it. */
   diskHealth?: DiskHealth[];
   gpus: Gpu[];
+  /** The NPUs; empty (or missing) on a PC without one, and the NPU tile is not shown then. */
+  npus?: Npu[];
   battery: Battery;
   wifi: Wifi | null;
   /** Is there a Wi-Fi adapter at all; known even while the Wi-Fi tile is off (then `wifi` is not read). */
@@ -214,6 +230,8 @@ export interface Metrics {
   topGpu: Proc[];
   /** `topGpu` per adapter, in the order of `gpus`; only with two or more GPUs (empty otherwise). */
   topGpuByAdapter?: AdapterProcs[];
+  /** The apps using the NPU, busiest first (only apps with some load). */
+  topNpu?: Proc[];
   processCount: number;
   threadCount: number;
   handleCount: number;
@@ -274,7 +292,7 @@ export function gpuMemShare(g: Gpu): number | null {
 const PING_HISTORY = 300;
 
 
-export { primaryGpu } from "./gpus";
+export { primaryGpu, npuMem } from "./gpus";
 
 class Store {
   data = $state<Metrics | null>(null);
@@ -337,6 +355,11 @@ class Store {
       put(`gpu.${g.luid}.temp`, g.sensors.tempC);
       put(`gpu.${g.luid}.vram`, gpuMemShare(g));
       put(`gpu.${g.luid}.power`, g.sensors.powerW);
+    }
+    for (const n of m.npus ?? []) {
+      const mm = npuMem(n);
+      put(`npu.${n.luid}.usage`, n.usage);
+      put(`npu.${n.luid}.mem`, share(mm.used, mm.total));
     }
     const d = m.battery.present ? m.battery.detail : null;
     put("bat.power", d ? Math.abs(d.rateMw) / 1000 : null);

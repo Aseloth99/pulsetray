@@ -12,6 +12,7 @@
   --disk: #f2994a;
   --bat: #3cc06a;
   --gpu: #e5578a;
+  --npu: #c99a12;
   --danger: #e5534b;
   /* Colours for TEXT. The plain accents above are meant for graphics; as text they were only 1.8 to 3:1 on the light theme. */
   --ok-text: #136430;
@@ -39,6 +40,7 @@
   --disk: #ffb066;
   --bat: #57d885;
   --gpu: #ff7aa8;
+  --npu: #f2c94c;
   --ok-text: var(--bat);
   --net-text: var(--net);
   --warn-text: var(--disk);

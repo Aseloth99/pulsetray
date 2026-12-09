@@ -61,6 +61,15 @@ struct GpuPoint {
     power: Option<f32>,
 }
 
+/// One NPU in one sample (the UI's "npu.<luid>.usage" / ".mem").
+#[derive(Clone)]
+struct NpuPoint {
+    /// Index into `History::luids`, like `GpuPoint::luid`.
+    luid: u8,
+    usage: f32,
+    mem: Option<f32>,
+}
+
 /// One physical disk in one sample (the UI's "disk.<n>.active" / ".read" / ".write").
 #[derive(Clone)]
 struct DiskPoint {
@@ -87,6 +96,7 @@ struct Point {
     phys: Vec<DiskPoint>,
     bat_power: Option<f32>,
     gpus: Vec<GpuPoint>,
+    npus: Vec<NpuPoint>,
 }
 
 fn share(used: u64, total: u64) -> Option<f32> {
@@ -144,6 +154,20 @@ impl Point {
                     // Integrated GPUs work from shared system memory (same rule as the tile).
                     vram: if g.vram_total >= GIB { share(g.vram_used, g.vram_total) } else { share(g.shared_used, g.shared_total) },
                     power: g.sensors.power_w,
+                })
+                .collect(),
+            npus: m
+                .npus
+                .iter()
+                .map(|n| NpuPoint {
+                    luid: intern(luids, &n.luid),
+                    usage: n.usage,
+                    // Most NPUs work from shared system memory, like an integrated GPU (same rule as the tile).
+                    mem: if n.dedicated_total >= GIB {
+                        share(n.dedicated_used, n.dedicated_total)
+                    } else {
+                        share(n.shared_used, n.shared_total)
+                    },
                 })
                 .collect(),
         }
@@ -328,6 +352,20 @@ impl History {
             put("vram", &|g| g.vram.map(|v| r2(v as f64)));
             put("power", &|g| g.power.map(|v| r2(v as f64)));
         }
+        let mut seen: Vec<u8> = Vec::new();
+        for p in pts() {
+            for n in &p.npus {
+                if !seen.contains(&n.luid) {
+                    seen.push(n.luid);
+                }
+            }
+        }
+        for idx in seen {
+            let luid = &self.luids[idx as usize];
+            let npu = |p: &Point| p.npus.iter().find(|n| n.luid == idx).cloned();
+            series.insert(format!("npu.{luid}.usage"), pts().map(|p| npu(p).map(|n| r2(n.usage as f64))).collect());
+            series.insert(format!("npu.{luid}.mem"), pts().map(|p| npu(p).and_then(|n| n.mem).map(|v| r2(v as f64))).collect());
+        }
         HistoryDto {
             full: known.is_none(),
             times: pts().map(|p| p.t).collect(),
@@ -342,6 +380,34 @@ impl History {
 mod tests {
     use super::*;
     use crate::metrics::GpuNow;
+
+    #[test]
+    fn npu_charts_cover_the_time_the_popup_was_closed() {
+        use crate::metrics::NpuNow;
+        let mut h = History::default();
+        let t0 = 1_700_000_000_000u64;
+        for i in 0..5u64 {
+            let mut m = metrics(t0 + i * 1000, 10.0, true);
+            if i >= 2 {
+                m.npus.push(NpuNow {
+                    luid: "N1".into(),
+                    usage: 20.0 + i as f32,
+                    shared_used: 4 * GIB,
+                    shared_total: 16 * GIB,
+                    ..Default::default()
+                });
+            }
+            h.push(&m);
+        }
+        let d = h.snapshot(None, 3600);
+        assert_eq!(d.series["npu.N1.usage"], vec![None, None, Some(22.0), Some(23.0), Some(24.0)]);
+        assert_eq!(d.series["npu.N1.mem"][4], Some(25.0), "shared memory, like an integrated GPU");
+        assert!(d.series.contains_key("gpu.L1.usage"), "the GPU keeps its own series");
+        // a PC without an NPU has no NPU series at all
+        let mut plain = History::default();
+        plain.push(&metrics(t0, 10.0, true));
+        assert!(!plain.snapshot(None, 3600).series.keys().any(|k| k.starts_with("npu.")));
+    }
 
     fn metrics(t: u64, cpu: f32, gpu: bool) -> Metrics {
         let mut m = Metrics { ts_ms: t, cpu_cores: 8, cpu_usage: cpu, mem_total: 100, mem_used: 25, ..Default::default() };

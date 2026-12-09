@@ -375,7 +375,7 @@ test("everything the tile and its Customize panel name has a text", () => {
 test("the tile is a module like the others", () => {
   const settings = read("src/lib/settings.svelte.ts");
   assert.match(settings, /\| "sensors"/, "a tile id");
-  assert.match(settings, /"gpu",\s+"sensors",\s+"network",/, "after the GPU tile in the default order");
+  assert.match(settings, /"gpu",\s+"npu",\s+"sensors",\s+"network",/, "after the GPU (and NPU) tiles in the default order");
   assert.match(settings, /HIDDEN_BY_DEFAULT: TileId\[\] = \["wifi", "ping", "sensors"\];/, "hidden until the user wants it: the popup looks as before");
   assert.match(settings, /reveal\(id: TileId\) \{[^}]*visible: true/, "switching the feature on shows it");
   const page = read("src/routes/+page.svelte");
