@@ -29,7 +29,7 @@ test("no tile, chart, gauge or dialog writes its own percent sign", () => {
     "src/lib/tiles/NetworkTile.svelte",
     "src/lib/tiles/PingTile.svelte",
     "src/lib/tiles/ProcessesTile.svelte",
-    "src/lib/tiles/SensorsTile.svelte",
+    "src/lib/SensorOffer.svelte",
     "src/lib/tiles/SystemTile.svelte",
     "src/lib/tiles/WifiTile.svelte",
     "src/lib/Spark.svelte",

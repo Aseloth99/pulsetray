@@ -91,7 +91,7 @@ test("a notification is titled with what happened, not with the app's name", () 
 
 test("no exclamation marks, and an ellipsis only where something is in progress or a list goes on", () => {
   // (PulseTray has no command that opens a file picker or asks for input, so no label ends in an ellipsis.)
-  const progress = ["waiting", "checking", "updateDownloading", "updateInstalling", "batHistLoading", "lhmInstalling", "lhmStarting", "pingHint"];
+  const progress = ["waiting", "checking", "updateDownloading", "updateInstalling", "batHistLoading", "lhmInstalling", "lhmRemoving", "lhmWaiting", "pingHint"];
   for (const [lang, d] of [["en", en], ["tr", tr]]) {
     for (const [k, v] of Object.entries(d)) {
       assert.ok(!v.includes("!"), `${lang}.${k}: ${v}`);

@@ -14,6 +14,8 @@
   import { caps } from "../caps.svelte";
   import { store, type Metrics, type DiskHealth } from "../metrics.svelte";
   import { tip } from "../tipstate.svelte";
+  import { offerKind } from "../sensors";
+  import SensorOffer from "../SensorOffer.svelte";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
   const label = (mount: string) => mount.replace(/[\\/]+$/, "") || mount;
@@ -120,6 +122,20 @@
     shownHealth.filter((h) => h.tempC != null).sort((a, b) => (b.tempC as number) - (a.tempC as number))[0],
   );
   const badgeKind = $derived(caps.badge("disk"));
+  // Values Windows does not give here can come from sensor support: a small offer where one is missing (sensors.ts).
+  // The drives' temperatures show in the health list and in the badge.
+  const offer = $derived(
+    adv
+      ? offerKind({
+          tile: "disk",
+          missing: caps.missing,
+          shown: (opt) => opt === "temp" && (show("health") || settings.badgeOf("disk") === "temp"),
+          lhmOn: settings.lhm,
+          report: m.sensors,
+          hidden: { install: settings.sensorOfferHidden, migrate: settings.sensorMigrateHidden },
+        })
+      : null,
+  );
 </script>
 
 {#snippet pdRow(p: (typeof phys)[number])}
@@ -245,6 +261,7 @@
         </div>
       {/each}
     {/if}
+    {#if offer}<SensorOffer kind={offer} />{/if}
   {:else}
     <div class="rw">
       <span>{tr("read")} <b>{rate(m.diskRead)}</b></span>

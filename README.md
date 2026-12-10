@@ -26,7 +26,7 @@ PulseTray sits in the tray and costs next to nothing until you open it. A click 
 ## Highlights
 
 - **Ten tiles** (CPU, Memory, GPU, Network, Disk, Battery, Latency, Wi-Fi, Top Apps, System; plus an NPU tile on PCs that have one) in a Classic view and a more detailed Advanced view. Tiles that make no sense on your PC (a battery on a desktop, Wi-Fi without an adapter, a GPU without counters) do not appear, and Settings says why.
-- **No administrator rights for the sensors.** Everything comes from interfaces Windows already offers (performance counters, the graphics kernel's performance interface, NVIDIA's NVML when the driver ships it, the WLAN API, battery and storage IOCTLs). The two exceptions are in [Sensors](#sensors-what-is-there-what-is-not).
+- **No administrator rights for the sensors by default.** Everything comes from interfaces Windows already offers (performance counters, the graphics kernel's performance interface, NVIDIA's NVML when the driver ships it, the WLAN API, battery and storage IOCTLs). The exceptions, and the optional Sensor Support for values Windows does not provide, are in [Sensors](#sensors-what-is-there-what-is-not).
 - **Charts that also cover the time the panel was closed**, up to one hour, plus "who caused that peak?" (hover a CPU, memory, disk or GPU chart).
 - **Mini Gauge:** a small always-on-top card on the desktop with FPS, CPU, GPU, RAM, network and disk. It never takes focus and hides during full-screen apps.
 - **Opt-in alerts** as Windows notifications (disk nearly full, memory near its limit, high temperature, worsening drive health, an app hogging the CPU).
@@ -84,15 +84,26 @@ Nothing is pinged in the background. The test runs only when you start it (3 min
 
 ## Sensors: what is there, what is not
 
-All of it works without administrator rights and with what Windows itself provides, with one exception: FPS (see above).
+All of it works without administrator rights and with what Windows itself provides, with one exception: FPS (see above). Values Windows does not provide on a given PC can come from the optional Sensor Support (below).
 
 - **CPU load** is the share of time the cores were busy (total, per core and for apps, the same measure). Task Manager multiplies it by current-over-base clock, so in turbo it can show 100 % while some cores idle; PulseTray does not.
-- **CPU temperature** is the hottest ACPI thermal zone. On most machines that is the processor, but the motherboard decides, so treat it as approximate. On most AMD Ryzen desktops Windows exposes none at all. While MSI Afterburner or HWiNFO is running, PulseTray reads the real die temperature from the shared memory those tools publish instead (no driver and no administrator rights on PulseTray's side; in HWiNFO switch on *Shared Memory Support*), and the tooltip names the source.
-- **CPU power** comes from Windows' "Energy Meter", which exists on Intel only. On AMD Ryzen there are no watts without a kernel driver, which PulseTray deliberately does not install; a running Afterburner or HWiNFO supplies them the same way as the temperature.
+- **CPU temperature** is the hottest ACPI thermal zone. On most machines that is the processor, but the motherboard decides, so treat it as approximate. On most AMD Ryzen desktops Windows exposes none at all. While MSI Afterburner or HWiNFO is running, PulseTray reads the real die temperature from the shared memory those tools publish instead (no driver and no administrator rights on PulseTray's side; in HWiNFO switch on *Shared Memory Support*), and the tooltip names the source. Otherwise Sensor Support, when switched on, supplies it.
+- **CPU power** comes from Windows' "Energy Meter", which exists on Intel only. On AMD Ryzen there are no watts without a kernel driver, which PulseTray never installs on its own; a running Afterburner or HWiNFO supplies them the same way as the temperature, or the optional Sensor Support does.
 - **GPU load and temperature** come from Windows' performance interface (like Task Manager).
-- **GPU power and fan** exist only on NVIDIA. A sleeping GPU is not woken up just to read it.
+- **GPU power and fan** come from the driver on NVIDIA; on other cards Sensor Support can fill them in. A sleeping GPU is not woken up just to read it.
 - **Per-app network usage** needs administrator rights, so it is not in the Top Apps tile.
 - Top Apps is a quick ranking, not an accounting tool; values can differ from Task Manager. Work done inside WSL 2 or another virtual machine (for example a CUDA job on the graphics card) is not visible per program: its CPU, memory and GPU load are counted on the `vmmem` row. "End task" leaves PulseTray's own processes and Windows' critical processes alone.
+
+### Optional Sensor Support
+
+Off by default; PulseTray works fully without it. When a tile has a value it cannot read on this PC (for example CPU temperature and power on AMD Ryzen, GPU power and fan on non-NVIDIA cards, a drive's temperature), it shows a small **Install Sensor Support** offer that can be dismissed for good; the switch is also in Settings > General. After a confirmation it:
+
+- downloads LibreHardwareMonitor 0.9.6 (MPL-2.0) from its official GitHub release, pinned and checked by SHA-256;
+- installs it into `Program Files\PulseTray Sensors` (readable by SYSTEM and administrators only) with one administrator prompt; if the PawnIO driver (2.0 or newer) that LibreHardwareMonitor needs is missing, its own installer opens once;
+- starts it at boot through a scheduled task that runs as SYSTEM, so it has no window and no tray icon, and asks for nothing again;
+- protects its sensor page (port 8085 by default) with a random password only PulseTray knows, kept encrypted for the Windows user; the firewall is not changed.
+
+Windows' own values always come first; LibreHardwareMonitor only fills the gaps, and the values appear in the tiles they belong to. Switching Sensor Support off offers to remove everything it installed (the task, the folder, and PawnIO if it installed it). A LibreHardwareMonitor you installed yourself is never touched; if its web server is on, it is only read.
 
 ## Install
 
@@ -208,6 +219,7 @@ pulsetray/
 | `pdh.rs`, `procs.rs` | performance counters (GPU, disk activity) and per-process CPU, memory, disk from one system call |
 | `gpusensors.rs`, `battery.rs`, `diskhealth.rs`, `wifi.rs` | GPU clocks, temperature, fan, power; battery capacity and power; drive health; Wi-Fi |
 | `extsensors.rs` | CPU temperature and power from a running MSI Afterburner / HWiNFO (their shared memory) |
+| `lhm.rs`, `lhmsetup.rs` | optional Sensor Support: reading LibreHardwareMonitor, and its download, invisible install and removal |
 | `hardware.rs` | static hardware facts, read once on a separate thread |
 | `history.rs` | chart history kept on the Rust side, also while the panel is closed |
 | `ping.rs`, `pingstate.rs` | ICMP latency probes and the test state machine (pure logic, unit-tested) |

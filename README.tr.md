@@ -26,7 +26,7 @@ PulseTray tepside durur ve siz açana kadar neredeyse hiçbir şeye mal olmaz. S
 ## Öne çıkanlar
 
 - **On kutucuk** (İşlemci, Bellek, Ekran kartı, Ağ, Disk, Pil, Gecikme, Wi-Fi, Uygulamalar, Sistem; NPU'su olan bilgisayarda bir de NPU), Klasik görünümde ve daha ayrıntılı Gelişmiş görünümde. Bilgisayarınızda anlamı olmayan kutucuklar (masaüstünde pil, bağdaştırıcısı olmayan makinede Wi-Fi, sayacı olmayan ekran kartı) hiç görünmez; Ayarlar nedenini yazar.
-- **Sensörler için yönetici hakkı gerekmez.** Her şey Windows'un zaten sunduğu arayüzlerden gelir (performans sayaçları, grafik çekirdeğinin performans arayüzü, sürücüsü getiriyorsa NVIDIA'nın NVML'i, WLAN API'si, pil ve depolama IOCTL'leri). İki istisna [Sensörler](#sensörler-neler-var-neler-yok) bölümünde.
+- **Sensörler için varsayılan olarak yönetici hakkı gerekmez.** Her şey Windows'un zaten sunduğu arayüzlerden gelir (performans sayaçları, grafik çekirdeğinin performans arayüzü, sürücüsü getiriyorsa NVIDIA'nın NVML'i, WLAN API'si, pil ve depolama IOCTL'leri). İstisnalar ve Windows'un vermediği değerler için isteğe bağlı Sensör Desteği [Sensörler](#sensörler-neler-var-neler-yok) bölümünde.
 - **Panel kapalıyken de kaydedilen grafikler**, 1 saate kadar; ayrıca "Bu tepe kimdi?" (işlemci, bellek, disk ya da ekran kartı grafiğinin üzerine gelin).
 - **Mini Gösterge:** masaüstünde her zaman üstte duran küçük bir kart (FPS, CPU, GPU, RAM, ağ, disk). Odak çalmaz, tam ekran uygulamalarda gizlenir.
 - **İsteğe bağlı uyarılar**, Windows bildirimi olarak (disk dolmak üzere, bellek sınıra yaklaştı, yüksek sıcaklık, disk sağlığı kötüleşti, bir uygulama işlemciyi yiyor).
@@ -84,15 +84,26 @@ Arka planda kendiliğinden ping atılmaz. Test yalnızca siz başlatınca (3 dak
 
 ## Sensörler: neler var, neler yok
 
-Hepsi yönetici hakkı olmadan, yalnızca Windows'un kendi sunduklarıyla çalışır; tek istisna FPS'tir (yukarıya bakın).
+Hepsi yönetici hakkı olmadan, yalnızca Windows'un kendi sunduklarıyla çalışır; tek istisna FPS'tir (yukarıya bakın). Windows'un bir bilgisayarda vermediği değerler isteğe bağlı Sensör Desteğinden (aşağıda) gelebilir.
 
 - **CPU yükü:** Çekirdeklerin meşgul olduğu sürenin payı (toplam, çekirdek başına ve uygulamalar için aynı ölçü). Görev Yöneticisi bunu bir de anlık hız / taban hız oranıyla çarpar: turboda bazı çekirdekler boştayken bile %100 gösterebilir, PulseTray göstermez.
-- **CPU sıcaklığı:** En sıcak ACPI ısı bölgesi; çoğu makinede işlemcidir ama anakart belirler, yaklaşık değer sayın. AMD Ryzen masaüstlerinin çoğunda Windows bunu hiç vermez. MSI Afterburner ya da HWiNFO çalışırken PulseTray gerçek çip sıcaklığını bu araçların yayımladığı paylaşımlı bellekten okur (PulseTray tarafında sürücü ve yönetici hakkı gerekmez; HWiNFO'da *Shared Memory Support* açılmalı), ipucu kaynağı yazar.
-- **CPU gücü:** Windows'un "Energy Meter"ından gelir, o da yalnızca Intel'de vardır. AMD Ryzen'de çekirdek sürücüsü olmadan watt yoktur, PulseTray bunu bilerek kurmaz; çalışan bir Afterburner ya da HWiNFO sıcaklıkla aynı yoldan watt'ı sağlar.
+- **CPU sıcaklığı:** En sıcak ACPI ısı bölgesi; çoğu makinede işlemcidir ama anakart belirler, yaklaşık değer sayın. AMD Ryzen masaüstlerinin çoğunda Windows bunu hiç vermez. MSI Afterburner ya da HWiNFO çalışırken PulseTray gerçek çip sıcaklığını bu araçların yayımladığı paylaşımlı bellekten okur (PulseTray tarafında sürücü ve yönetici hakkı gerekmez; HWiNFO'da *Shared Memory Support* açılmalı), ipucu kaynağı yazar. Bunlar yoksa açıldığında Sensör Desteği sağlar.
+- **CPU gücü:** Windows'un "Energy Meter"ından gelir, o da yalnızca Intel'de vardır. AMD Ryzen'de çekirdek sürücüsü olmadan watt yoktur, PulseTray bunu kendiliğinden kurmaz; çalışan bir Afterburner ya da HWiNFO sıcaklıkla aynı yoldan watt'ı sağlar, ya da isteğe bağlı Sensör Desteği.
 - **GPU hızı ve sıcaklığı:** Windows'un performans arayüzünden (Görev Yöneticisi'ndeki gibi).
-- **GPU gücü ve fan:** Yalnızca NVIDIA. Uyuyan ekran kartı sırf okumak için uyandırılmaz.
+- **GPU gücü ve fan:** NVIDIA'da sürücüden gelir; diğer kartlarda Sensör Desteği tamamlayabilir. Uyuyan ekran kartı sırf okumak için uyandırılmaz.
 - **Uygulama başına ağ kullanımı** yönetici hakkı ister; bu yüzden Uygulamalar kutucuğunda yoktur.
 - Uygulamalar kutucuğu hızlı bir sıralamadır, muhasebe aracı değil; değerler Görev Yöneticisi'nden farklı çıkabilir. WSL 2 ya da başka bir sanal makinenin içinde yapılan iş (örneğin ekran kartında çalışan bir CUDA işi) programlara tek tek bölünemez: işlemci, bellek ve ekran kartı yükü `vmmem` satırında toplanır. "Görevi sonlandır", PulseTray'in kendi işlemlerine ve Windows'un kritik işlemlerine dokunmaz.
+
+### İsteğe bağlı Sensör Desteği
+
+Kapalı başlar; PulseTray onsuz da eksiksiz çalışır. Bir kutucuk bu bilgisayarda okuyamadığı bir değere sahipse (örneğin AMD Ryzen'de işlemci sıcaklığı ve gücü, NVIDIA dışı kartlarda ekran kartının gücü ve fanı, bir diskin sıcaklığı) küçük bir **Sensör Desteğini Kur** önerisi gösterir; bu öneri kalıcı olarak kapatılabilir. Anahtar Ayarlar > Genel'de de vardır. Onaydan sonra:
+
+- LibreHardwareMonitor 0.9.6'yı (MPL-2.0) resmî GitHub sürümünden indirir; sürüm sabittir ve SHA-256 ile doğrulanır;
+- bir kez yönetici izni isteyerek `Program Files\PulseTray Sensors` klasörüne kurar (yalnızca SYSTEM ve yöneticiler okuyabilir); LibreHardwareMonitor'ın ihtiyaç duyduğu PawnIO sürücüsü (2.0 veya yenisi) yoksa onun kendi kurulum penceresi bir kez açılır;
+- Windows açılırken SYSTEM olarak çalışan bir zamanlanmış görevle başlatır: penceresi ve tepsi simgesi olmaz, bir daha izin istemez;
+- sensör sayfasını (varsayılan port 8085) yalnızca PulseTray'in bildiği rastgele bir parolayla korur; parola Windows kullanıcısı için şifreli saklanır. Güvenlik duvarı değiştirilmez.
+
+Windows'un kendi değerleri her zaman önce gelir; LibreHardwareMonitor yalnızca boşlukları doldurur ve değerler ait oldukları kutucukta görünür. Sensör Desteği kapatılınca kurduğu her şeyi (görev, klasör, PawnIO'yu o kurduysa PawnIO) kaldırmayı önerir. Kendi kurduğunuz bir LibreHardwareMonitor'a dokunulmaz; web sunucusu açıksa yalnızca okunur.
 
 ## Kurulum
 
@@ -208,6 +219,7 @@ pulsetray/
 | `pdh.rs`, `procs.rs` | performans sayaçları (ekran kartı, disk etkinliği) ve tek sistem çağrısıyla işlem başına işlemci, bellek, disk |
 | `gpusensors.rs`, `battery.rs`, `diskhealth.rs`, `wifi.rs` | ekran kartı hızları, sıcaklık, fan, güç; pil kapasitesi ve gücü; disk sağlığı; Wi-Fi |
 | `extsensors.rs` | çalışan MSI Afterburner / HWiNFO'dan (paylaşımlı bellekleri) işlemci sıcaklığı ve gücü |
+| `lhm.rs`, `lhmsetup.rs` | isteğe bağlı Sensör Desteği: LibreHardwareMonitor'ı okuma; indirme, görünmez kurulum ve kaldırma |
 | `hardware.rs` | statik donanım bilgileri, ayrı bir iş parçacığında bir kez okunur |
 | `history.rs` | grafik geçmişi, Rust tarafında tutulur, panel kapalıyken de |
 | `ping.rs`, `pingstate.rs` | ICMP gecikme ölçümü ve test durum makinesi (saf mantık, birim testli) |

@@ -117,8 +117,8 @@ pub struct Metrics {
     pub cpu_freq_mhz: u64,
     pub cpu_temp_c: Option<f32>,
     pub cpu_power_w: Option<f32>,
-    /// Where the CPU temperature / power came from: "acpi" / "meter" (Windows), "afterburner" / "hwinfo" / "lhm"
-    /// (a monitoring tool that is running), "" = none.
+    /// Where the CPU temperature / power came from: "acpi" / "meter" (Windows), "afterburner" / "hwinfo" (a
+    /// monitoring tool that is running), "lhm" (sensor support, lhm.rs), "" = none.
     pub cpu_temp_src: &'static str,
     pub cpu_power_src: &'static str,
     // Memory
@@ -180,7 +180,8 @@ pub struct Metrics {
     pub uptime_secs: u64,
     /// When the PC was started (unix seconds; 0 = not known): the "since boot" network totals count from then.
     pub boot_time: u64,
-    /// Temperatures and fans from LibreHardwareMonitor while it runs (lhm.rs); its `status` says whether it does.
+    /// Sensor support (lhm.rs): whether it runs and which set-up this PC has. Its readings are not here: they
+    /// fill the gaps of the values above (CPU temperature and power, the GPUs' sensors, the drives' temperatures).
     pub sensors: crate::lhm::Report,
 }
 
@@ -356,6 +357,18 @@ fn pick_cpu_temp(ext: Option<(f32, &'static str)>, lhm: Option<f32>, win: Option
     }
 }
 
+/// The CPU package power and where it comes from: a running Afterburner / HWiNFO, then Windows' own energy meter
+/// (Intel), then sensor support (LibreHardwareMonitor: AMD too) only where neither has one. All of them read the
+/// same package counter, so one value is shown, never two.
+fn pick_cpu_power(ext: Option<(f32, &'static str)>, meter: Option<f32>, lhm: Option<f32>) -> (Option<f32>, &'static str) {
+    match (ext, meter, lhm) {
+        (Some((w, src)), _, _) => (Some(w), src),
+        (None, Some(w), _) => (Some(w), "meter"),
+        (None, None, Some(w)) => (Some(w), "lhm"),
+        (None, None, None) => (None, ""),
+    }
+}
+
 /// LibreHardwareMonitor's GPU readings fill what the driver did not give for the same card (the driver's own
 /// values stay), and each reading is marked with the adapter it was matched to (see `lhm::match_gpus`).
 fn fill_gpu_sensors(gpus: &mut [GpuNow], sensors: &mut crate::lhm::Sensors) {
@@ -367,8 +380,53 @@ fn fill_gpu_sensors(gpus: &mut [GpuNow], sensors: &mut crate::lhm::Sensors) {
     for (g, hit) in gpus.iter_mut().zip(crate::lhm::match_gpus(&app, &theirs)) {
         let Some(r) = hit.and_then(|i| sensors.gpus.get_mut(i)) else { continue };
         r.luid = Some(g.luid.clone());
-        g.sensors.temp_c = g.sensors.temp_c.or(r.temp_c);
-        g.sensors.fan_rpm = g.sensors.fan_rpm.or(r.fan_rpm);
+        let s = &mut g.sensors;
+        s.temp_c = s.temp_c.or(r.temp_c);
+        // a fan the driver gives as a share already shows: no second reading of the same fan
+        if s.fan_pct.is_none() {
+            s.fan_rpm = s.fan_rpm.or(r.fan_rpm);
+        }
+        s.power_w = s.power_w.or(r.power_w);
+        s.core_mhz = s.core_mhz.or(r.core_mhz);
+        s.mem_mhz = s.mem_mhz.or(r.mem_mhz);
+    }
+}
+
+/// Drive temperatures from LibreHardwareMonitor where Windows gave none: matched by model (`lhm::match_drives`,
+/// never guessed) to the app's drives (`drives`: physical index, model). A drive Windows reads keeps its own
+/// value; a drive Windows does not answer for at all (a USB bridge) gets an entry with the temperature alone.
+pub fn fill_drive_temps(health: &mut Vec<DiskHealth>, drives: &[(u32, String)], lhm: &[crate::lhm::DriveReading]) {
+    if lhm.is_empty() || drives.is_empty() {
+        return;
+    }
+    let app: Vec<String> = drives.iter().map(|(_, m)| m.clone()).collect();
+    let theirs: Vec<String> = lhm.iter().map(|d| d.name.clone()).collect();
+    let round = |v: Option<f32>| v.filter(|t| t.is_finite()).map(|t| t.round() as i16);
+    let mut added = false;
+    for ((index, _), hit) in drives.iter().zip(crate::lhm::match_drives(&app, &theirs)) {
+        let Some(r) = hit.and_then(|i| lhm.get(i)) else { continue };
+        match health.iter_mut().find(|h| h.index == *index) {
+            Some(h) if h.temp_c.is_none() => {
+                h.temp_c = round(Some(r.temp_c));
+                h.warn_c = h.warn_c.or(round(r.warn_c));
+                h.crit_c = h.crit_c.or(round(r.crit_c));
+            }
+            Some(_) => {}
+            None => {
+                health.push(DiskHealth {
+                    index: *index,
+                    temp_c: round(Some(r.temp_c)),
+                    warn_c: round(r.warn_c),
+                    crit_c: round(r.crit_c),
+                    nvme: None,
+                    status: String::new(),
+                });
+                added = true;
+            }
+        }
+    }
+    if added {
+        health.sort_by_key(|h| h.index);
     }
 }
 
@@ -672,14 +730,13 @@ impl Sampler {
             None => (None, None),
         };
         // A running Afterburner / HWiNFO knows the real die temperature and package power (AMD gives Windows
-        // neither), and so does LibreHardwareMonitor; the ACPI zone and the Intel energy meter are only the fallback.
+        // neither), and so does LibreHardwareMonitor. The ACPI zone is no CPU sensor (often the board's, sometimes
+        // a constant), so it only stands in when none of them reads one; the Intel energy meter is the same
+        // package counter the tools read, so it comes before sensor support.
         let ext = crate::extsensors::cpu();
         c.sensors = crate::lhm::report();
         (c.cpu_temp, c.cpu_temp_src) = pick_cpu_temp(ext.temp, c.sensors.sensors.cpu_temp_c, win_temp);
-        (c.cpu_power, c.cpu_power_src) = match ext.power {
-            Some((w, src)) => (Some(w), src),
-            None => (win_power, if win_power.is_some() { "meter" } else { "" }),
-        };
+        (c.cpu_power, c.cpu_power_src) = pick_cpu_power(ext.power, win_power, c.sensors.sensors.cpu_power_w);
         // Every tick: the memory chart's page-file line is part of the history.
         c.pagefile = crate::procs::pagefile();
         if c.cpu_freq == 0 {
@@ -1314,9 +1371,8 @@ mod unit {
         let reading = |name: &str, temp_c: f32, fan_rpm: u32| GpuReading {
             name: name.into(),
             temp_c: Some(temp_c),
-            hot_spot_c: None,
             fan_rpm: Some(fan_rpm),
-            luid: None,
+            ..Default::default()
         };
         // the driver knows the NVIDIA card's temperature (not its fan speed) and nothing about the integrated GPU
         let mut gpus = vec![gpu("luid_a", "AMD Radeon(TM) Graphics", None, None), gpu("luid_b", "NVIDIA GeForce RTX 3060", Some(55.0), None)];
@@ -1325,8 +1381,8 @@ mod unit {
             ..Default::default()
         };
         fill_gpu_sensors(&mut gpus, &mut sensors);
-        assert_eq!((gpus[0].sensors.temp_c, gpus[0].sensors.fan_rpm), (Some(47.0), Some(0)));
-        assert_eq!((gpus[1].sensors.temp_c, gpus[1].sensors.fan_rpm), (Some(55.0), Some(1400)), "the driver's own temperature stays");
+        assert_eq!((gpus[0].sensors.temp_c, gpus[0].sensors.fan_rpm), (Some(47.0), None), "the driver gives a fan share: no second fan reading");
+        assert_eq!((gpus[1].sensors.temp_c, gpus[1].sensors.fan_rpm), (Some(55.0), None), "the driver's own temperature stays");
         assert_eq!(gpus[1].sensors.fan_pct, Some(40), "nothing else is touched");
         let linked: Vec<Option<&str>> = sensors.gpus.iter().map(|g| g.luid.as_deref()).collect();
         assert_eq!(linked, vec![Some("luid_b"), Some("luid_a"), None], "a card the app does not list stays unlinked");
@@ -1339,5 +1395,76 @@ mod unit {
         let mut orphan = Sensors { gpus: vec![reading("NVIDIA GeForce RTX 3060", 54.0, 1400)], ..Default::default() };
         fill_gpu_sensors(&mut [], &mut orphan);
         assert_eq!(orphan.gpus[0].luid, None);
+    }
+
+    #[test]
+    fn lhm_fills_a_cards_power_clocks_and_fan_only_where_the_driver_has_none() {
+        use crate::lhm::{GpuReading, Sensors};
+        // an AMD card: the driver gives the load and the temperature, nothing else
+        let mut gpus = vec![GpuNow {
+            luid: "luid_a".into(),
+            name: "AMD Radeon RX 7800 XT".into(),
+            sensors: GpuSensors { temp_c: Some(61.0), core_mhz: Some(2100), ..Default::default() },
+            ..Default::default()
+        }];
+        let mut sensors = Sensors {
+            gpus: vec![GpuReading {
+                name: "AMD Radeon RX 7800 XT".into(),
+                temp_c: Some(60.0),
+                fan_rpm: Some(1200),
+                power_w: Some(212.0),
+                core_mhz: Some(2090),
+                mem_mhz: Some(2425),
+                luid: None,
+            }],
+            ..Default::default()
+        };
+        fill_gpu_sensors(&mut gpus, &mut sensors);
+        let s = &gpus[0].sensors;
+        assert_eq!((s.temp_c, s.core_mhz), (Some(61.0), Some(2100)), "the driver's own values stay");
+        assert_eq!((s.power_w, s.mem_mhz, s.fan_rpm, s.fan_pct), (Some(212.0), Some(2425), Some(1200), None));
+        assert_eq!(s.power_limit_w, None, "a limit LHM does not know is not made up");
+    }
+
+    #[test]
+    fn the_cpu_power_comes_from_one_source_and_sensor_support_only_fills_the_gap() {
+        assert_eq!(pick_cpu_power(Some((61.0, "hwinfo")), Some(60.0), Some(59.0)), (Some(61.0), "hwinfo"));
+        assert_eq!(pick_cpu_power(None, Some(38.7), Some(39.0)), (Some(38.7), "meter"), "Windows' own (Intel) meter first");
+        assert_eq!(pick_cpu_power(None, None, Some(88.1)), (Some(88.1), "lhm"), "AMD: only sensor support has it");
+        assert_eq!(pick_cpu_power(None, None, None), (None, ""));
+    }
+
+    fn health(index: u32, temp_c: Option<i16>) -> DiskHealth {
+        DiskHealth { index, temp_c, warn_c: None, crit_c: None, nvme: None, status: if temp_c.is_some() { "good".into() } else { String::new() } }
+    }
+
+    fn lhm_drive(name: &str, temp_c: f32, warn: Option<f32>, crit: Option<f32>) -> crate::lhm::DriveReading {
+        crate::lhm::DriveReading { name: name.into(), temp_c, warn_c: warn, crit_c: crit }
+    }
+
+    #[test]
+    fn lhm_fills_drive_temperatures_only_where_windows_has_none() {
+        let drives = vec![(0, "Samsung SSD 990 PRO with Heatsink 2TB".to_string()), (1, "ST2000DM008-2FR102".to_string()), (2, "SanDisk Portable SSD".to_string())];
+        let lhm = vec![
+            lhm_drive("SanDisk Portable SSD", 45.4, None, None),
+            lhm_drive("ST2000DM008-2FR102", 38.0, Some(60.0), Some(70.0)),
+            lhm_drive("Samsung SSD 990 PRO with Heatsink 2TB", 52.0, Some(81.0), Some(84.0)),
+        ];
+        // Windows reads the NVMe drive, answers for the SATA drive without a temperature, and not at all for the USB one
+        let mut h = vec![health(0, Some(51)), health(1, None)];
+        fill_drive_temps(&mut h, &drives, &lhm);
+        let got: Vec<_> = h.iter().map(|x| (x.index, x.temp_c, x.warn_c, x.crit_c)).collect();
+        assert_eq!(got, vec![(0, Some(51), None, None), (1, Some(38), Some(60), Some(70)), (2, Some(45), None, None)], "Windows' own reading stays; the others are filled, in drive order");
+        assert_eq!(h[2].status, "", "only the temperature is known of the USB drive");
+        // nothing from LHM, or no hardware list yet: nothing changes
+        let mut same = vec![health(1, None)];
+        fill_drive_temps(&mut same, &drives, &[]);
+        fill_drive_temps(&mut same, &[], &lhm);
+        assert_eq!(same, vec![health(1, None)]);
+        // two identical drives: neither gets a temperature that may be the other's
+        let twins = vec![(0, "Samsung SSD 870 EVO 1TB".to_string()), (1, "Samsung SSD 870 EVO 1TB".to_string())];
+        let mut h = Vec::new();
+        fill_drive_temps(&mut h, &twins, &[lhm_drive("Samsung SSD 870 EVO 1TB", 30.0, None, None), lhm_drive("Samsung SSD 870 EVO 1TB", 31.0, None, None)]);
+        assert!(h.is_empty());
     }
 }

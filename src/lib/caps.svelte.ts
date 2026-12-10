@@ -7,6 +7,7 @@ import { DETAIL, addedChart, movedChart, removedChart, replacedChart, type Quick
 /** Extra, per-view availability of a chart (e.g. the GPU shown has no power sensor); the global `why` still applies. */
 export type ChartHas = (id: string) => boolean;
 import { tr } from "./tr";
+import { boardName } from "./sensors";
 
 /** Always-measured values: missing for this long (not one failed read) before an option is greyed out. */
 const HOLD_MS = 5000;
@@ -73,7 +74,8 @@ class Caps {
         next["memory.modules"] = "capNotReported";
       }
       if (!hw.memModules.some((x) => x.maker && x.maker !== "Unknown")) next["memory.maker"] = "capNotReported";
-      if (!hw.board) next["system.board"] = "capNotReported";
+      // sensor support can name a board Windows does not (sensors.ts)
+      if (!boardName(hw.board, m.sensors)) next["system.board"] = "capNotReported";
     }
 
     const a = Object.entries(next).sort().join();

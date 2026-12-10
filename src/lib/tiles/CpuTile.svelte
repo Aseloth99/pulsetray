@@ -11,7 +11,8 @@
   import { tooltip, tip } from "../tipstate.svelte";
   import { caps } from "../caps.svelte";
   import { watchLeave } from "../leaveguard";
-  import { toolSourceKey } from "../sensors";
+  import { toolSourceKey, offerKind } from "../sensors";
+  import SensorOffer from "../SensorOffer.svelte";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
   const hw = $derived(store.hw);
@@ -42,6 +43,19 @@
   const tempTip = $derived(m.cpuTempSrc === "acpi" ? tr("tempAcpi") : toolTip(m.cpuTempSrc));
   const powerTip = $derived(toolTip(m.cpuPowerSrc));
   const cpuTone = $derived(!tempBadge || temp == null ? "neutral" : temp < 80 ? "ok" : temp < 92 ? "warn" : "bad");
+  // Values Windows does not give here can come from sensor support: a small offer where one is missing (sensors.ts).
+  const offer = $derived(
+    adv
+      ? offerKind({
+          tile: "cpu",
+          missing: caps.missing,
+          shown: (opt) => show(opt) || settings.badgeOf("cpu") === opt,
+          lhmOn: settings.lhm,
+          report: m.sensors,
+          hidden: { install: settings.sensorOfferHidden, migrate: settings.sensorMigrateHidden },
+        })
+      : null,
+  );
   /** What the advanced charts can draw (Settings > Modules > Customize, or the chart's own menu). */
   const CHARTS = $derived<Record<string, ChartDef>>({
     usage: { series: "cpu.usage", fmt: pc, max: 100, label: tr("usage"), color: "var(--cpu)" },
@@ -148,6 +162,7 @@
         {/each}
       </div>
     {/if}
+    {#if offer}<SensorOffer kind={offer} />{/if}
   {:else}
     <div class="center" use:tip={tr("cpuUsageTip")}><Donut value={m.cpuUsage} color="var(--cpu)" size={72} /></div>
     <Spark data={store.series["cpu.usage"] ?? []} times={store.times} color="var(--cpu)" max={100} fmt={pc} height={22} who="cpu" />

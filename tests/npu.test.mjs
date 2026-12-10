@@ -8,17 +8,17 @@ const d = await lib("tiledetail");
 const { dict } = await lib("i18n");
 
 const GIB = 1024 ** 3;
-const ALL = ["cpu", "memory", "gpu", "npu", "sensors", "network", "disk", "battery", "ping", "processes", "wifi", "system"];
+const ALL = ["cpu", "memory", "gpu", "npu", "network", "disk", "battery", "ping", "processes", "wifi", "system"];
 const entry = (id, visible = true) => ({ id, visible });
 
 test("an existing tile list gets the NPU right after the GPU, the user's order kept", () => {
-  const stored = ["system", "gpu", "cpu", "memory", "sensors", "network", "disk", "battery", "ping", "processes", "wifi"].map((id) =>
+  const stored = ["system", "gpu", "cpu", "memory", "network", "disk", "battery", "ping", "processes", "wifi"].map((id) =>
     entry(id),
   );
   const out = order.placeMissing(stored, ALL.map((id) => entry(id)), ALL);
   assert.deepEqual(
     out.map((x) => x.id),
-    ["system", "gpu", "npu", "cpu", "memory", "sensors", "network", "disk", "battery", "ping", "processes", "wifi"],
+    ["system", "gpu", "npu", "cpu", "memory", "network", "disk", "battery", "ping", "processes", "wifi"],
   );
   assert.equal(out.find((x) => x.id === "npu").visible, true, "shown by default (only where there is an NPU)");
 });
@@ -97,6 +97,6 @@ test("a hidden NPU row is stepped over when moving a module", () => {
   const src = read("src/lib/settings.svelte.ts");
   const move = src.slice(src.indexOf("  move(mode"), src.indexOf("  // ---- per-tile customisation"));
   assert.match(move, /while \(j >= 0 && j < list\.length && skip\?\.\(list\[j\]\.id\)\) j \+= delta;/);
-  assert.match(src, /"gpu",\n  "npu",\n  "sensors",/, "the NPU follows the GPU in the default order");
+  assert.match(src, /"gpu",\n  "npu",\n  "network",/, "the NPU follows the GPU in the default order");
   assert.doesNotMatch(src.match(/const HIDDEN_BY_DEFAULT[^;]*;/)[0], /npu/, "on by default: it only shows where there is one");
 });

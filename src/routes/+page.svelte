@@ -17,7 +17,6 @@
   import DiskTile from "#lib/tiles/DiskTile.svelte";
   import GpuTile from "#lib/tiles/GpuTile.svelte";
   import NpuTile from "#lib/tiles/NpuTile.svelte";
-  import SensorsTile from "#lib/tiles/SensorsTile.svelte";
   import BatteryTile from "#lib/tiles/BatteryTile.svelte";
   import ProcessesTile from "#lib/tiles/ProcessesTile.svelte";
   import SystemTile from "#lib/tiles/SystemTile.svelte";
@@ -55,7 +54,8 @@
   import { DETAIL } from "#lib/tiledetail.ts";
   import TileMenu from "#lib/TileMenu.svelte";
   import { tileCopyText, type TileAction } from "#lib/tilemenu.ts";
-  import { parsePort, setupStep, setupErrorKey } from "#lib/sensors.ts";
+  import { parsePort, setupStep, setupErrorKey, statusLine } from "#lib/sensors.ts";
+  import { sensorRequest } from "#lib/sensorrequest.svelte.ts";
 
   let view = $state<"main" | "settings" | "battery" | "update">("main");
   type Notice = { id: string; text: string; url: string; level: string };
@@ -162,7 +162,6 @@
     memory: [265, 420],
     gpu: [255, 340],
     npu: [225, 330],
-    sensors: [190, 300],
     network: [265, 450],
     disk: [225, 245],
     battery: [250, 375],
@@ -493,8 +492,7 @@
       (view === "main" && settings.tiles.some((t) => t.id === id && t.visible)) || (view === "settings" && openDetail === id);
     invoke("set_features", {
       processes: on("processes"),
-      // the Temperatures tile shows the graphics card's temperature and fan too
-      gpu: on("gpu") || on("sensors"),
+      gpu: on("gpu"),
       npu: on("npu"),
       battery: on("battery"),
       wifi: on("wifi"),
@@ -510,49 +508,76 @@
     invoke("set_tray_icon", { mode: settings.trayIcon }).catch(() => {});
   });
 
-  // Temperatures and fans from LibreHardwareMonitor (lhm.rs): optional, off by default; asked only while this is
-  // on, on the port set here.
+  // Sensor support (lhm.rs, lhmsetup.rs): the values Windows does not give, read from LibreHardwareMonitor and shown
+  // in their own tiles. Optional, off by default; asked only while this is on, on the port set here.
   $effect(() => {
     invoke("set_sensors", { enabled: settings.lhm, port: settings.lhmPort }).catch(() => {});
   });
-  /** Switching it on asks first when LibreHardwareMonitor has to be started ("start") or set up ("install"). */
-  let lhmAsk = $state<"start" | "install" | null>(null);
+  /**
+   * The question asked in place: set it up ("install"), switch the old visible set-up over ("migrate"), set it up
+   * again ("repair"), or, right after switching it off, remove what PulseTray installed ("remove"). Nothing is
+   * downloaded, installed or removed before it is answered with yes.
+   */
+  let lhmAsk = $state<"install" | "migrate" | "repair" | "remove" | null>(null);
   let lhmBusy = $state(false);
-  /** The one line under the switch that says why it is off again. */
+  /** The one line under the switch that says how it went. */
   let lhmMsg = $state<{ text: string; bad: boolean } | null>(null);
+  /** While it is on: what it is doing, and the one button that helps (sensors.ts). */
+  const lhmLine = $derived(settings.lhm && !lhmAsk ? statusLine(m?.sensors) : null);
+  let sensorsEl = $state<HTMLElement>();
   function setLhm(on: boolean) {
     settings.lhm = on;
     settings.save();
-    // what was switched on should be seen: its tile comes with it
-    if (on) settings.reveal("sensors");
+  }
+  /** What is on this PC (lhmsetup.rs `Setup`), or null when that could not be asked. */
+  async function sensorSetup(): Promise<unknown> {
+    lhmBusy = true;
+    try {
+      return await invoke("sensors_state", { port: settings.lhmPort });
+    } catch {
+      return null;
+    } finally {
+      lhmBusy = false;
+    }
   }
   async function toggleLhm() {
     if (lhmBusy) return;
     lhmMsg = null;
-    if (settings.lhm) return setLhm(false);
-    if (lhmAsk) return cancelLhm();
-    lhmBusy = true;
-    let step: ReturnType<typeof setupStep> = "fail";
-    try {
-      step = setupStep(await invoke("sensors_state", { port: settings.lhmPort }));
-    } catch {
-      /* "fail" */
-    } finally {
-      lhmBusy = false;
+    if (settings.lhm) {
+      // off at once; what PulseTray installed for it is offered for removal (one question)
+      setLhm(false);
+      const found = await sensorSetup();
+      lhmAsk = found === "service" || found === "legacy" ? "remove" : null;
+      return;
     }
+    // the switch while a question is open: "Cancel" for the set-up; switching back on after "Remove?" just keeps it
+    if (lhmAsk && lhmAsk !== "remove") return cancelLhm();
+    lhmAsk = null;
+    const step = setupStep(await sensorSetup());
     if (step === "enable") setLhm(true);
     else if (step === "fail") lhmMsg = { text: tr("lhmErrFailed"), bad: true };
     else lhmAsk = step;
   }
-  /** "Start" / "Download and Set Up": only a success switches the feature on; anything else leaves it off and says why. */
+  /** The status line's button: the question that goes with it. */
+  function lhmAction(action: "install" | "migrate" | "repair") {
+    if (lhmBusy) return;
+    lhmMsg = null;
+    lhmAsk = action;
+  }
+  /** The question's yes: only a success switches the feature on; anything else leaves it as it was and says why. */
   async function confirmLhm() {
     const ask = lhmAsk;
     if (!ask || lhmBusy) return;
     lhmBusy = true;
     try {
-      if (ask === "start") await invoke("sensors_start");
-      else await invoke("sensors_install", { port: settings.lhmPort });
-      setLhm(true);
+      if (ask === "remove") {
+        await invoke("sensors_remove");
+        lhmMsg = { text: tr("lhmRemoved"), bad: false };
+      } else {
+        // the status line takes over from here ("Connecting…", then "Running invisibly")
+        await invoke("sensors_install", { port: settings.lhmPort });
+        setLhm(true);
+      }
     } catch (e) {
       lhmMsg = { text: tr(setupErrorKey(e)), bad: true };
     } finally {
@@ -562,8 +587,26 @@
   }
   function cancelLhm() {
     if (lhmBusy) return;
+    const ask = lhmAsk;
     lhmAsk = null;
-    lhmMsg = { text: tr("lhmCancelled"), bad: false };
+    // "Keep" after switching off needs no word; any other "Cancel" says that nothing changed
+    lhmMsg = ask === "remove" ? null : { text: tr("lhmCancelled"), bad: false };
+  }
+  // A tile's offer (SensorOffer.svelte): Settings opens at Sensor Support, with the question for it.
+  let seenRequest = sensorRequest.n;
+  $effect(() => {
+    const n = sensorRequest.n;
+    if (n === seenRequest) return;
+    seenRequest = n;
+    untrack(() => openSensorAsk(sensorRequest.kind));
+  });
+  async function openSensorAsk(kind: "install" | "migrate") {
+    view = "settings";
+    await tick();
+    sensorsEl?.scrollIntoView({ block: "center" });
+    if (lhmBusy) return;
+    if (kind === "migrate") lhmAction("migrate");
+    else if (!settings.lhm && !lhmAsk) await toggleLhm();
   }
   /** The port box: a port is kept; anything else puts the old one back. */
   function setLhmPort(e: Event) {
@@ -883,7 +926,6 @@
     disk: "disk",
     gpu: "gpu",
     npu: "npu",
-    sensors: "sensors",
     battery: "battery",
     ping: "ping",
     processes: "processes",
@@ -975,8 +1017,6 @@
     <GpuTile m={mm} adv={advMode} span={1} />
   {:else if id === "npu"}
     <NpuTile m={mm} adv={advMode} span={1} />
-  {:else if id === "sensors"}
-    <SensorsTile m={mm} adv={advMode} span={1} />
   {:else if id === "battery"}
     <BatteryTile m={mm} adv={advMode} span={1} {onHistory} />
   {:else if id === "ping"}
@@ -1575,11 +1615,11 @@
             }}><i></i></button
           >
         </div>
-        <div class="row">
+        <div class="row" bind:this={sensorsEl}>
           <span class="grow" use:tip={tr("lhmHint")}>{tr("lhm")}</span>
           <button
             class="switch"
-            class:on={settings.lhm || lhmAsk !== null}
+            class:on={settings.lhm || (lhmAsk !== null && lhmAsk !== "remove")}
             role="switch"
             aria-checked={settings.lhm}
             aria-label={tr("lhm")}
@@ -1587,21 +1627,35 @@
             onclick={toggleLhm}><i></i></button
           >
         </div>
-        <!-- Nothing is started or downloaded before this is answered (the app's own dialog, no Windows message box). -->
+        <!-- Nothing is downloaded, installed or removed before this is answered (the app's own question, no Windows
+             message box); Windows' own administrator prompt comes only after the yes. -->
         {#if lhmAsk}
-          {@const install = lhmAsk === "install"}
+          {@const remove = lhmAsk === "remove"}
+          {@const title = { install: "lhmInstallTitle", migrate: "lhmMigrateTitle", repair: "lhmRepairTitle", remove: "lhmRemoveTitle" } as const}
+          {@const text = { install: "lhmInstallText", migrate: "lhmMigrateText", repair: "lhmRepairText", remove: "lhmRemoveText" } as const}
+          {@const yes = { install: "lhmInstallYes", migrate: "lhmMigrate", repair: "lhmRepair", remove: "lhmRemoveYes" } as const}
           <div class="ask" role="alertdialog" aria-labelledby="lhm-ask-title" aria-describedby="lhm-ask-text">
-            <b id="lhm-ask-title">{tr(install ? "lhmInstallTitle" : "lhmStartTitle")}</b>
-            <p class="sub" id="lhm-ask-text">{tr(install ? "lhmInstallText" : "lhmStartText")}</p>
-            {#if install}<p class="sub">{tr("lhmInstallNote").replace("{n}", String(settings.lhmPort))}</p>{/if}
-            {#if lhmBusy}<p class="sub working">{tr(install ? "lhmInstalling" : "lhmStarting")}</p>{/if}
+            <b id="lhm-ask-title">{tr(title[lhmAsk])}</b>
+            <p class="sub" id="lhm-ask-text">{tr(text[lhmAsk])}</p>
+            {#if lhmAsk === "install"}<p class="sub">{tr("lhmInstallNote").replace("{n}", String(settings.lhmPort))}</p>{/if}
+            {#if lhmBusy}<p class="sub working">{tr(remove ? "lhmRemoving" : "lhmInstalling")}</p>{/if}
             <div class="ask-btns">
-              <button class="small-btn" disabled={lhmBusy} onclick={cancelLhm}>{tr("lhmCancel")}</button>
-              <button class="small-btn go" disabled={lhmBusy} onclick={confirmLhm}>{tr(install ? "lhmInstallYes" : "lhmStartYes")}</button>
+              <button class="small-btn" disabled={lhmBusy} onclick={cancelLhm}>{tr(remove ? "lhmKeep" : "lhmCancel")}</button>
+              <button class="small-btn go" disabled={lhmBusy} onclick={confirmLhm}>{tr(yes[lhmAsk])}</button>
             </div>
           </div>
         {/if}
         {#if lhmMsg}<p class="sub" class:warnline={lhmMsg.bad}>{lhmMsg.text}</p>{/if}
+        {#if lhmLine}
+          {@const act = { install: "lhmInstallBtn", migrate: "lhmMigrate", repair: "lhmRepair" } as const}
+          <div class="row lhm-line">
+            <span class="sub grow" class:warnline={lhmLine.bad}>{tr(lhmLine.key)}</span>
+            {#if lhmLine.action}
+              {@const action = lhmLine.action}
+              <button class="small-btn" disabled={lhmBusy} onclick={() => lhmAction(action)}>{tr(act[action])}</button>
+            {/if}
+          </div>
+        {/if}
         {#if settings.lhm}
           <div class="row choice">
             <span class="sub">{tr("lhmPort")}</span>
@@ -2208,6 +2262,13 @@
   .ask-btns .go {
     color: var(--net-text);
     font-weight: 600;
+  }
+  /* what sensor support is doing, with its one button */
+  .lhm-line {
+    gap: 10px;
+  }
+  .lhm-line .warnline {
+    margin-top: 0;
   }
   /* the LibreHardwareMonitor port: five digits */
   .port {

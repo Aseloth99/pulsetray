@@ -2,7 +2,7 @@ import type { Lang } from "./i18n";
 import { DETAIL, cleanDetails, defaultCharts, storableCharts, type Detail } from "./tiledetail";
 import { detectSystemLang, normalizeLangPref, normalizeTheme, resolveLang, type LangPref, type ThemeMode } from "./prefs";
 import { validGpuKey } from "./gpus";
-import { placeMissing } from "./tileorder";
+import { cleanTiles } from "./tileorder";
 import { LHM_DEFAULT_PORT, cleanPort } from "./sensors";
 
 export type { LangPref, ThemeMode };
@@ -33,7 +33,6 @@ export type TileId =
   | "disk"
   | "gpu"
   | "npu"
-  | "sensors"
   | "battery"
   | "ping"
   | "processes"
@@ -45,7 +44,6 @@ export const ALL_TILES: TileId[] = [
   "memory",
   "gpu",
   "npu",
-  "sensors",
   "network",
   "disk",
   "battery",
@@ -56,7 +54,7 @@ export const ALL_TILES: TileId[] = [
 ];
 
 /** Tiles that start hidden: the user turns them on in Settings. */
-const HIDDEN_BY_DEFAULT: TileId[] = ["wifi", "ping", "sensors"];
+const HIDDEN_BY_DEFAULT: TileId[] = ["wifi", "ping"];
 
 export interface Size {
   w: number;
@@ -139,10 +137,15 @@ interface Stored {
   alerts: AlertSettings;
   /** Disk monitoring: the per-app Disk activity column and the Disk sort in Top Apps (cheap; on by default). */
   diskMonitor: boolean;
-  /** Temperatures and fans from LibreHardwareMonitor while it runs (lhm.rs). Optional and off by default: off, it is never asked. */
+  /** Sensor support: the values Windows does not give, read from LibreHardwareMonitor while it runs (lhm.rs).
+   *  Optional and off by default: off, it is never asked. */
   lhm: boolean;
-  /** The port of LibreHardwareMonitor's Remote Web Server on this PC. */
+  /** The port of LibreHardwareMonitor's web server on this PC. */
   lhmPort: number;
+  /** The tiles' "Install Sensor Support" offer was dismissed ("Don't Show Again"). */
+  sensorOfferHidden: boolean;
+  /** The CPU tile's "Switch to Invisible Mode" offer was dismissed. */
+  sensorMigrateHidden: boolean;
 }
 
 /** Settings > Alerts: Windows notifications, every one off until the user turns it on. */
@@ -186,29 +189,6 @@ export type TileEntry = { id: TileId; visible: boolean };
 export type ViewMode = "classic" | "advanced";
 export type TileSets = Record<ViewMode, TileEntry[]>;
 
-/** Known ids only, each once (a duplicate would break the keyed lists in Settings), stored order kept, tiles added in
- *  newer versions placed right after the tile they follow in the default order (the NPU after the GPU) or at the end;
- *  an older default order is replaced (visibility kept). */
-function cleanTiles(raw: unknown, base: TileEntry[], orderVersion: number | undefined): TileEntry[] {
-  const list = Array.isArray(raw) ? (raw as TileEntry[]) : [];
-  const known = placeMissing(
-    list
-      .filter((x, i, all) => x && ALL_TILES.includes(x.id) && all.findIndex((y) => y && y.id === x.id) === i)
-      .map((x) => ({ id: x.id, visible: x.visible !== false })),
-    base,
-    ALL_TILES,
-  );
-  if (orderVersion !== ORDER_VERSION) {
-    known.sort((a, b) => ALL_TILES.indexOf(a.id) - ALL_TILES.indexOf(b.id));
-    // v4: the System tile is off by default now.
-    if ((orderVersion ?? 0) < 4) {
-      const sys = known.find((x) => x.id === "system");
-      if (sys) sys.visible = false;
-    }
-  }
-  return known;
-}
-
 const KEY = "pulsetray.settings.v1";
 /** Bump when the default tile order changes; older saved orders are reset (visibility is kept). */
 const ORDER_VERSION = 4;
@@ -242,6 +222,8 @@ function defaults(): Stored {
     diskMonitor: true,
     lhm: false,
     lhmPort: LHM_DEFAULT_PORT,
+    sensorOfferHidden: false,
+    sensorMigrateHidden: false,
   };
 }
 
@@ -253,8 +235,8 @@ function load(): Stored {
     // Before Classic / Advanced had their own sets there was one list: both start from it.
     const sets = raw.tileSets && typeof raw.tileSets === "object" ? raw.tileSets : { classic: raw.tiles, advanced: raw.tiles };
     const tileSets: TileSets = {
-      classic: cleanTiles(sets.classic, base.tileSets.classic, raw.orderVersion),
-      advanced: cleanTiles(sets.advanced, base.tileSets.advanced, raw.orderVersion),
+      classic: cleanTiles(sets.classic, base.tileSets.classic, ALL_TILES, raw.orderVersion, ORDER_VERSION),
+      advanced: cleanTiles(sets.advanced, base.tileSets.advanced, ALL_TILES, raw.orderVersion, ORDER_VERSION),
     };
     const size = (v: unknown): Size | null =>
       v && typeof v === "object" && Number((v as Size).w) > 0 && Number((v as Size).h) > 0
@@ -291,6 +273,8 @@ function load(): Stored {
       diskMonitor: raw.diskMonitor !== false,
       lhm: raw.lhm === true,
       lhmPort: cleanPort(raw.lhmPort),
+      sensorOfferHidden: raw.sensorOfferHidden === true,
+      sensorMigrateHidden: raw.sensorMigrateHidden === true,
     };
   } catch {
     return base;
@@ -323,6 +307,8 @@ class Settings {
   diskMonitor = $state(true);
   lhm = $state(false);
   lhmPort = $state(LHM_DEFAULT_PORT);
+  sensorOfferHidden = $state(false);
+  sensorMigrateHidden = $state(false);
 
   /** The language in use: the choice, with "auto" resolved to the system language. */
   get lang(): Lang {
@@ -363,6 +349,8 @@ class Settings {
     this.diskMonitor = s.diskMonitor;
     this.lhm = s.lhm;
     this.lhmPort = s.lhmPort;
+    this.sensorOfferHidden = s.sensorOfferHidden;
+    this.sensorMigrateHidden = s.sensorMigrateHidden;
   }
 
   setAlerts(change: Partial<AlertSettings>) {
@@ -411,6 +399,8 @@ class Settings {
           diskMonitor: this.diskMonitor,
           lhm: this.lhm,
           lhmPort: this.lhmPort,
+          sensorOfferHidden: this.sensorOfferHidden,
+          sensorMigrateHidden: this.sensorMigrateHidden,
         }),
       );
     } catch {
@@ -510,12 +500,6 @@ class Settings {
   }
 
   /** Shows a module in both views (switching a feature on brings its tile with it). */
-  reveal(id: TileId) {
-    const on = (list: TileEntry[]) => list.map((x) => (x.id === id ? { ...x, visible: true } : x));
-    this.tileSets = { classic: on(this.tileSets.classic), advanced: on(this.tileSets.advanced) };
-    this.save();
-  }
-
   toggle(mode: ViewMode, id: TileId) {
     const tile = this.tileSets[mode].find((x) => x.id === id);
     if (tile) tile.visible = !tile.visible;

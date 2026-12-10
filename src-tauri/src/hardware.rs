@@ -332,7 +332,7 @@ fn clean(s: Option<String>) -> String {
     s.map(|x| x.trim().to_string()).unwrap_or_default()
 }
 
-/// "Micro-Star International Co., Ltd." + "B650 GAMING PLUS WIFI (MS-7E26)" -> "MSI B650 GAMING PLUS WIFI (MS-7E26)".
+/// "Micro-Star International Co., Ltd." + "MAG B550 TOMAHAWK (MS-7C91)" -> "MSI MAG B550 TOMAHAWK (MS-7C91)".
 /// The long legal names filled the System tile's row and cut the model off.
 fn board_name(manufacturer: &str, product: &str) -> String {
     let m = manufacturer.trim();
@@ -531,8 +531,8 @@ DXGI: {known:?}");
     #[test]
     fn board_vendor_names_are_shortened() {
         assert_eq!(
-            board_name("Micro-Star International Co., Ltd.", "B650 GAMING PLUS WIFI (MS-7E26)"),
-            "MSI B650 GAMING PLUS WIFI (MS-7E26)"
+            board_name("Micro-Star International Co., Ltd.", "MAG B550 TOMAHAWK (MS-7C91)"),
+            "MSI MAG B550 TOMAHAWK (MS-7C91)"
         );
         assert_eq!(board_name("ASUSTeK COMPUTER INC.", "ROG STRIX B650E-F GAMING WIFI"), "ASUS ROG STRIX B650E-F GAMING WIFI");
         assert_eq!(board_name("Gigabyte Technology Co., Ltd.", "B550 AORUS ELITE"), "Gigabyte B550 AORUS ELITE");

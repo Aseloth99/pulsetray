@@ -5,10 +5,13 @@
   import { store, type Metrics } from "../metrics.svelte";
   import { settings } from "../settings.svelte";
   import { tip } from "../tipstate.svelte";
+  import { boardName } from "../sensors";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
   const hw = $derived(store.hw);
   const show = (row: string) => settings.shown("system", row);
+  // Windows' own name, or the one sensor support read where Windows has none
+  const board = $derived(boardName(hw?.board, m.sensors));
 </script>
 
 <Tile title={tr("system")} icon="system" color="var(--net)" {span} badge={adv && settings.badgeOf("system") !== "none" ? dur(m.uptimeSecs) : undefined}>
@@ -16,7 +19,7 @@
     <div class="kv">
       {#if hw?.os && show("os")}<Kv label={tr("os")} value={hw.os} />{/if}
       {#if hw?.osBuild && show("build")}<Kv label={tr("buildNo")} value={hw.osBuild} />{/if}
-      {#if hw?.board && show("board")}<Kv label={tr("board")} value={hw.board} wrap />{/if}
+      {#if board && show("board")}<Kv label={tr("board")} value={board} wrap />{/if}
       {#if show("uptime")}<Kv label={tr("uptimeFull")} value={dur(m.uptimeSecs)} />{/if}
       {#if show("procs")}<Kv label={tr("procCount")} value={String(m.processCount)} />{/if}
       {#if show("threads")}<Kv label={tr("threadCount")} value={String(m.threadCount)} />{/if}

@@ -12,6 +12,8 @@
   import { caps } from "../caps.svelte";
   import { tip } from "../tipstate.svelte";
   import { gpuLabels } from "../gpus";
+  import { offerKind } from "../sensors";
+  import SensorOffer from "../SensorOffer.svelte";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
   const GIB = 1024 ** 3;
@@ -34,6 +36,19 @@
 
   const show = (row: string) => settings.shown("gpu", row);
   const badgeKind = $derived(caps.badge("gpu"));
+  // Values Windows does not give here can come from sensor support: a small offer where one is missing (sensors.ts).
+  const offer = $derived(
+    adv
+      ? offerKind({
+          tile: "gpu",
+          missing: caps.missing,
+          shown: (opt) => show(opt) || settings.badgeOf("gpu") === opt,
+          lhmOn: settings.lhm,
+          report: m.sensors,
+          hidden: { install: settings.sensorOfferHidden, migrate: settings.sensorMigrateHidden },
+        })
+      : null,
+  );
   /** Header badge in the advanced view; the temperature (default) falls back to the load when there is no sensor. */
   function badgeOf(g: Gpu): { text?: string; hot: boolean } {
     const s = g.sensors;
@@ -124,6 +139,7 @@
           {/if}
         </div>
       {/if}
+      {#if offer}<SensorOffer kind={offer} />{/if}
     {:else}
       <div class="center"><Donut value={gpu.usage} color="var(--gpu)" size={72} /></div>
       <Spark data={store.series[`gpu.${gpu.luid}.usage`] ?? []} times={store.times} color="var(--gpu)" max={100} fmt={pc} height={22} who="gpu" />

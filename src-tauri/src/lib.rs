@@ -236,9 +236,9 @@ fn set_tray_icon(state: AppStateRef<'_>, mode: String) {
     state.tray_mode.store(trayicon::Mode::parse(&mode).as_u8(), Ordering::Relaxed);
 }
 
-/// Settings > General > "Temperature and Fan Sensors": read them from LibreHardwareMonitor while it runs (lhm.rs).
-/// The host is always this PC; only the port is a setting (anything that is no port is the default one). Off: its
-/// thread ends.
+/// Settings > General > "Sensor Support": the values Windows does not give (CPU temperature and power, the GPUs'
+/// sensors, drive temperatures) are read from LibreHardwareMonitor while it runs (lhm.rs). The host is always
+/// this PC; only the port is a setting (anything that is no port is the default one). Off: its thread ends.
 #[tauri::command]
 fn set_sensors(enabled: bool, port: u32) {
     lhm::configure(enabled, sensor_port(port));
@@ -248,8 +248,9 @@ fn sensor_port(port: u32) -> u16 {
     u16::try_from(port).ok().filter(|p| *p != 0).unwrap_or(lhm::DEFAULT_PORT)
 }
 
-/// What switching "Temperature and Fan Sensors" on finds (lhmsetup.rs): LibreHardwareMonitor "reachable" (just
-/// read), "installed" (offer to start it) or "missing" (offer to download and set it up).
+/// What sensor support finds (lhmsetup.rs): "service" (PulseTray's invisible LibreHardwareMonitor), "legacy" (the
+/// old visible one: offer the switch), "reachable" (someone else's that answers: just read it) or "missing"
+/// (offer to download and set it up).
 #[tauri::command]
 async fn sensors_state(port: u32) -> Result<lhmsetup::Setup, String> {
     let port = sensor_port(port);
@@ -270,24 +271,26 @@ fn hold_popup_for_prompt(app: &AppHandle) -> impl Fn(bool) + Send + 'static {
     }
 }
 
-/// "Start" in Settings: the installed LibreHardwareMonitor, with administrator rights (Windows asks). An error is
-/// a short code the UI has a text for ("declined", "launch" ...).
-#[tauri::command]
-async fn sensors_start(app: AppHandle) -> Result<(), String> {
-    let hold = hold_popup_for_prompt(&app);
-    tauri::async_runtime::spawn_blocking(move || lhmsetup::start_installed(hold))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.code().to_string())
-}
-
-/// "Download and Set Up" in Settings, after the user confirmed it: the pinned release from GitHub, checked,
-/// unpacked, put in place and started (lhmsetup.rs). An error is a short code ("network", "checksum", "exists" ...).
+/// "Install Sensor Support" (also "Switch to Invisible Mode" and "Repair"), after the user confirmed it: the
+/// pinned release from GitHub, checked, then one step with administrator rights (Windows asks) that sets it up to
+/// run invisibly from the next boot on and starts it now (lhmsetup.rs). An error is a short code ("network",
+/// "checksum", "declined" ...).
 #[tauri::command]
 async fn sensors_install(app: AppHandle, port: u32) -> Result<(), String> {
     let hold = hold_popup_for_prompt(&app);
     let port = sensor_port(port);
     tauri::async_runtime::spawn_blocking(move || lhmsetup::install(port, hold))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.code().to_string())
+}
+
+/// "Remove" after switching sensor support off: what PulseTray set up goes again (one administrator prompt when
+/// something runs elevated). LibreHardwareMonitor that PulseTray did not set up is never touched.
+#[tauri::command]
+async fn sensors_remove(app: AppHandle) -> Result<(), String> {
+    let hold = hold_popup_for_prompt(&app);
+    tauri::async_runtime::spawn_blocking(move || lhmsetup::remove(hold))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.code().to_string())
@@ -1952,8 +1955,8 @@ pub fn run() {
             set_hud_size,
             set_sensors,
             sensors_state,
-            sensors_start,
-            sensors_install
+            sensors_install,
+            sensors_remove
         ])
         .setup(|app| {
             let state = Arc::new(AppState {
@@ -2154,6 +2157,9 @@ pub fn run() {
             }
 
             let data_dir = app.path().app_data_dir().ok();
+            // Sensor support: the password of PulseTray's own LibreHardwareMonitor (if it has one) and the hooks
+            // the sensor thread uses (nothing runs until the setting switches it on).
+            lhmsetup::init(data_dir.clone());
             // A package an earlier run left in %TEMP% (quit while it was waiting or downloading) goes now.
             std::thread::spawn(updater::remove_stale_download);
             // What the last update left behind (the previous version) is kept until this one has run for a minute;
@@ -2251,9 +2257,20 @@ pub fn run() {
                     features.alerts = alert_cfg.any();
                     // The temperature alert needs the GPU sensors in the background too.
                     features.gpu |= alert_cfg.temp;
-                    // Temperatures and fans from LibreHardwareMonitor are asked for more often while the popup shows them.
+                    // Sensor support (LibreHardwareMonitor) is asked more often while the popup shows its values.
                     lhm::set_foreground(visible);
                     let mut m = sampler.sample(visible, features);
+                    // Drive temperatures Windows does not give, from sensor support (matched to the drives by model).
+                    if !m.sensors.sensors.drives.is_empty() {
+                        let drives: Vec<(u32, String)> = state
+                            .hardware
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .map(|h| h.drives.iter().filter_map(|d| Some((d.index?, d.model.clone()))).collect())
+                            .unwrap_or_default();
+                        metrics::fill_drive_temps(&mut m.disk_health, &drives, &m.sensors.sensors.drives);
+                    }
                     // FPS on the mini gauge: the trace session runs only while the gauge shows it.
                     {
                         let want_fps = hud_shown && hud_cfg.shows("fps");
