@@ -3,6 +3,7 @@
   import Donut from "../Donut.svelte";
   import Spark from "../Spark.svelte";
   import Kv from "../Kv.svelte";
+  import { twoCols } from "../kvcols";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
   import { tr, pc } from "../tr";
   import { bytes, pct, pairBytes } from "../format";
@@ -107,14 +108,14 @@
       show("used") && [tr("used"), bytes(m.memUsed)],
       show("available") && [tr("available"), bytes(m.memAvailable)],
       show("cached") && m.memCached && [tr("cachedMem"), bytes(m.memCached)],
-      show("commit") && m.commitLimit && [tr("commit"), `${bytes(m.commitUsed)} / ${bytes(m.commitLimit)}`, tr("commitTip")],
+      show("commit") && m.commitLimit && badgeKind !== "commit" && [tr("commit"), `${bytes(m.commitUsed)} / ${bytes(m.commitLimit)}`, tr("commitTip")],
       show("type") && type && [tr("memType"), type],
       show("modules") && layout && [tr("memModules"), layout],
       show("maker") && maker && [tr("maker"), maker],
     ].filter((r): r is string[] => Array.isArray(r))}
     {#if rows.length}
       <div class="divider"></div>
-      <div class="kv">
+      <div class="kv" use:twoCols>
         {#each rows as [label, value, title] (label)}<Kv {label} {value} {title} />{/each}
       </div>
     {/if}

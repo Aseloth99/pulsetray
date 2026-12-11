@@ -141,6 +141,7 @@ export const DETAIL: Record<string, DetailDef> = {
       ["active", "active"],
       ["read", "read"],
       ["write", "write"],
+      ["temp", "temperature"],
       ["perDisk", "perDisk"],
       ["models", "diskModels"],
       ["health", "diskHealth"],

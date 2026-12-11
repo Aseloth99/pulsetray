@@ -110,6 +110,17 @@ button {
   gap: 5px;
   min-width: 0;
 }
+/* Two columns where every row fits (kvcols.ts measures); wrapping rows and anything else span both. */
+.kv.two {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 22px;
+  row-gap: 5px;
+}
+.kv.two > .span,
+.kv.two > :not(.kv-row) {
+  grid-column: 1 / -1;
+}
 .model {
   font-size: 12px;
   font-weight: 600;

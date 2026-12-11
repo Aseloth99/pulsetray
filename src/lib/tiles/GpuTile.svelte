@@ -4,6 +4,7 @@
   import Spark from "../Spark.svelte";
   import Bar from "../Bar.svelte";
   import Kv from "../Kv.svelte";
+  import { twoCols } from "../kvcols";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
   import { tr, pc, pcText } from "../tr";
   import { bytes, pct, pairBytes, shortName, celsius, wattsNum } from "../format";
@@ -50,6 +51,15 @@
       : null,
   );
   /** Header badge in the advanced view; the temperature (default) falls back to the load when there is no sensor. */
+  /** Which reading the badge shows for this card (the same fallbacks as `badgeOf`): its row is left out. */
+  function badgeShows(g: Gpu): string {
+    const s = g.sensors;
+    if (badgeKind === "none") return "none";
+    if (badgeKind === "power" && s.powerW != null) return "power";
+    if (badgeKind === "vram") return "vram";
+    if (badgeKind === "temp" && s.tempC != null) return "temp";
+    return "usage";
+  }
   function badgeOf(g: Gpu): { text?: string; hot: boolean } {
     const s = g.sensors;
     if (badgeKind === "none") return { hot: false };
@@ -111,9 +121,9 @@
       <div class="split">
         <div class="vis"><Donut value={gpu.usage} color="var(--gpu)" size={96} /></div>
         <div class="kv">
-          {#if show("usage")}<Kv label={tr("usage")} value={pc(gpu.usage)} />{/if}
-          {#if s.tempC != null && show("temp")}<Kv label={tr("temperature")} value={celsius(s.tempC)} />{/if}
-          {#if s.powerW != null && show("power")}
+          {#if show("usage") && badgeShows(gpu) !== "usage"}<Kv label={tr("usage")} value={pc(gpu.usage)} />{/if}
+          {#if s.tempC != null && show("temp") && badgeShows(gpu) !== "temp"}<Kv label={tr("temperature")} value={celsius(s.tempC)} />{/if}
+          {#if s.powerW != null && show("power") && !(badgeShows(gpu) === "power" && !s.powerLimitW)}
             <Kv label={tr("power")} value={s.powerLimitW ? `${s.powerW.toFixed(0)} / ${s.powerLimitW.toFixed(0)} W` : `${s.powerW.toFixed(0)} W`} />
           {/if}
           {#if s.coreMhz != null && show("coreClock")}<Kv label={tr("coreClock")} value={mhz(s.coreMhz)} />{/if}
@@ -130,7 +140,7 @@
       <ChartStack tile="gpu" defs={chartDefs(gpu)} has={canDraw(gpu)} height={64} who="gpu" />
       {#if (gpu.vramTotal && show("vram")) || (gpu.sharedTotal && show("shared"))}
         <div class="divider"></div>
-        <div class="kv">
+        <div class="kv" use:twoCols>
           {#if gpu.vramTotal && show("vram")}
             <Kv label={tr("vram")} value="{bytes(gpu.vramUsed)} / {bytes(gpu.vramTotal, 0)}" />
           {/if}

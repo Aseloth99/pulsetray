@@ -20,6 +20,7 @@ mod ping;
 mod pingstate;
 mod procs;
 mod remote_notice;
+mod tektik;
 mod toast;
 mod trayicon;
 mod updater;
@@ -1431,6 +1432,65 @@ fn place_hud(app: &AppHandle, state: &AppState, w: &WebviewWindow) {
     let _ = w.set_position(PhysicalPosition::new(pos.x, pos.y));
 }
 
+/// The gauge is "always on top", yet once it was found under ordinary windows until it was switched off and on
+/// (seen over a remote-desktop session). Windows can drop a window's topmost mark (a display or session change,
+/// another program clearing it). Checked every few seconds while it is shown: if the mark is gone, or an ordinary
+/// (not topmost) visible window lies above it and overlaps it, it is put back on top without taking the focus.
+/// Topmost windows above it (menus, tooltips, other overlays) are left alone.
+#[cfg(windows)]
+fn keep_hud_on_top(w: &WebviewWindow) {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, SetWindowPos, GWL_EXSTYLE,
+        GW_HWNDPREV, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+        WS_EX_TOPMOST,
+    };
+    let Ok(h) = w.hwnd() else { return };
+    let hwnd = HWND(h.0);
+    let topmost = |h: HWND| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize != 0;
+    let covered = || -> bool {
+        let mut me = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut me) }.is_err() {
+            return false;
+        }
+        let mut cur = unsafe { GetWindow(hwnd, GW_HWNDPREV) };
+        let mut guard = 0;
+        while let Ok(o) = cur {
+            if o.is_invalid() || guard > 4096 {
+                break;
+            }
+            guard += 1;
+            let shown = unsafe { IsWindowVisible(o).as_bool() && !IsIconic(o).as_bool() };
+            if shown && !topmost(o) {
+                let mut r = RECT::default();
+                if unsafe { GetWindowRect(o, &mut r) }.is_ok()
+                    && r.left < me.right
+                    && me.left < r.right
+                    && r.top < me.bottom
+                    && me.top < r.bottom
+                {
+                    let mut cloaked = 0u32;
+                    let _ = unsafe { DwmGetWindowAttribute(o, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4) };
+                    if cloaked == 0 {
+                        return true;
+                    }
+                }
+            }
+            cur = unsafe { GetWindow(o, GW_HWNDPREV) };
+        }
+        false
+    };
+    if !topmost(hwnd) || covered() {
+        // Asynchronous: this runs on the sampling thread and must not wait for the window's own thread.
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+        let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
+    }
+}
+
+#[cfg(not(windows))]
+fn keep_hud_on_top(_w: &WebviewWindow) {}
+
 /// Keeps the gauge out of Alt+Tab (a tool window). It never takes focus either: `"focusable": false` in
 /// tauri.conf.json, which tao keeps as WS_EX_NOACTIVATE; a bit set here directly would be lost on its next restyle.
 fn make_tool_window(w: &WebviewWindow) {
@@ -1877,6 +1937,12 @@ fn tray_value(mode: trayicon::Mode, m: &Metrics) -> Option<f64> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Unattended install: an exe named "...Katılımsız..." installs itself for this user and starts the installed copy; `--kaldir`
+    // removes the installed copy. Before everything else: the update probation and the single instance must not
+    // count or catch these short-lived processes.
+    if let Some(code) = tektik::handle() {
+        std::process::exit(code);
+    }
     STARTED.get_or_init(Instant::now);
     wait_for_previous_instance();
     // The first starts after an update are on probation: a new version that keeps dying is rolled back.
@@ -2222,6 +2288,12 @@ pub fn run() {
                         apply_hud(&handle, &state);
                     }
                     let hud_shown = hud_cfg.on && hud_visible(&handle);
+                    // Safety net: shown, but pushed under ordinary windows (the topmost mark lost) — back on top.
+                    if hud_shown && loops.is_multiple_of(3) {
+                        if let Some(w) = handle.get_webview_window(hud::LABEL) {
+                            keep_hud_on_top(&w);
+                        }
+                    }
                     if state.hud_pos_dirty.swap(false, Ordering::Relaxed) {
                         if let Some(pos) = *state.hud_pos.lock().unwrap() {
                             hud::save_pos(hud_dir.as_ref(), pos);

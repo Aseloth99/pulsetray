@@ -113,6 +113,8 @@ Kurulum dosyası ve taşınabilir çalıştırılabilir dosya: **https://macik.c
 
 Her [GitHub sürümünde](https://github.com/Aseloth99/pulsetray/releases/latest) o sürümün etiketindeki kaynaktan derlenmiş bir exe de bulunur. Güncellemelerini resmî sürümle aynı kanaldan alır.
 
+**Katılımsız kurulum:** aynı exe `PulseTray-Katılımsız.exe` adıyla kaydedilip (adında "Katılımsız" ya da "Katilimsiz" geçmesi yeter) açılınca programı bu kullanıcıya kurar; soru sormaz, yönetici izni istemez: `%LOCALAPPDATA%\Programs\PulseTray` klasörüne kopyalanır, Başlat menüsü ve masaüstü kısayolu ile Ayarlar > Uygulamalar'da bir kaydı olur, oradan kaldırılabilir (ya da `PulseTray.exe --kaldir`; sessiz kaldırma için `--sessiz` eklenir). Başka bir adla exe taşınabilir olarak çalışır.
+
 Windows 10 ya da 11 ve WebView2 çalışma zamanı gerekir. Kurulum dosyası PulseTray'i kullanıcı başına kurar (yönetici hakkı gerekmez); WebView2 yoksa onu da indirir.
 
 ### Kaynaktan

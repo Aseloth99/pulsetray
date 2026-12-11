@@ -70,7 +70,9 @@
       <div class="split">
         <div class="vis" use:tip={tr("npuTip")}><Donut value={npu.usage} color="var(--npu)" size={96} /></div>
         <div class="kv">
-          {#if show("usage")}<Kv label={tr("usage")} value={pc(npu.usage)} />{/if}
+          {#if show("usage") && !(badgeKind === "usage" || (badgeKind === "memory" && npuMem(npu).total <= 0))}
+            <Kv label={tr("usage")} value={pc(npu.usage)} />
+          {/if}
           {#if mm.total > 0 && show("memory")}
             <Kv label={memLabel(npu)} value="{bytes(mm.used)} / {bytes(mm.total, 0)}" />
           {/if}

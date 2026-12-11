@@ -2,6 +2,7 @@
   import Tile from "../Tile.svelte";
   import Bar from "../Bar.svelte";
   import Kv from "../Kv.svelte";
+  import { twoCols } from "../kvcols";
   import { lower, tr, pc } from "../tr";
   import type { Key } from "../i18n";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
@@ -65,9 +66,6 @@
   });
   /** A nearly full drive turns its bar red (Windows itself warns at 90 %). */
   const FULL_PCT = 90;
-  const kvShown = $derived(
-    show("active") || show("read") || show("write") || (show("models") && models.length > 0),
-  );
 
   // --- Disk sağlığı (NVMe sağlık kaydı + sıcaklık; diskhealth.rs) ---
   const health = $derived(m.diskHealth ?? []);
@@ -122,6 +120,12 @@
     shownHealth.filter((h) => h.tempC != null).sort((a, b) => (b.tempC as number) - (a.tempC as number))[0],
   );
   const badgeKind = $derived(caps.badge("disk"));
+  const activeRow = $derived(show("active") && !(adv && badgeKind === "active"));
+  const tempRow = $derived(!!hottest && show("temp") && !(adv && badgeKind === "temp"));
+  // A row that says what the header badge already says is left out (the badge is right above it).
+  const kvShown = $derived(
+    activeRow || show("read") || show("write") || tempRow || (show("models") && models.length > 0),
+  );
   // Values Windows does not give here can come from sensor support: a small offer where one is missing (sensors.ts).
   // The drives' temperatures show in the health list and in the badge.
   const offer = $derived(
@@ -209,10 +213,13 @@
     <ChartStack tile="disk" defs={CHARTS} height={56} who={sel ? undefined : "disk"} />
     {#if kvShown}
       <div class="divider"></div>
-      <div class="kv">
-        {#if show("active")}<Kv label={tr("active")} value={pc(cur.active)} title={sum} />{/if}
+      <div class="kv" use:twoCols>
+        {#if activeRow}<Kv label={tr("active")} value={pc(cur.active)} title={sum} />{/if}
         {#if show("read")}<Kv label={tr("read")} value={rate(cur.read)} title={sum} />{/if}
         {#if show("write")}<Kv label={tr("write")} value={rate(cur.write)} title={sum} />{/if}
+        {#if tempRow && hottest}
+          <Kv label={tr("temperature")} value={celsius(hottest.tempC as number)} title={`${tr("driveTemp")} · ${modelOf(hottest)}`} />
+        {/if}
         {#if show("models")}
           {#each models as p, i (i)}
             <Kv

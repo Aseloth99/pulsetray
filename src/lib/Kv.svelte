@@ -8,7 +8,7 @@
   }: { label: string; value: string; title?: string; wrap?: boolean } = $props();
 </script>
 
-<div class="kv-row" title={title ? undefined : value} use:tip={title ?? ""}>
+<div class="kv-row" class:span={wrap} title={title ? undefined : value} use:tip={title ?? ""}>
   <span class="k">{label}</span>
   <span class="v" class:wrap>{value}</span>
 </div>

@@ -136,10 +136,10 @@
           />
         {/if}
         {#if cache && show("cache")}<Kv label={tr("cache")} value={cache} />{/if}
-        {#if m.cpuTempC != null && show("temp")}
+        {#if m.cpuTempC != null && show("temp") && !tempBadge}
           <Kv label={tr("temperature")} value={celsius(m.cpuTempC)} title={tempTip} />
         {/if}
-        {#if m.cpuPowerW != null && show("power")}
+        {#if m.cpuPowerW != null && show("power") && badgeKind !== "power"}
           <Kv label={tr("cpuPower")} value="{m.cpuPowerW.toFixed(1)} W" title={powerTip} />
         {/if}
       </div>

@@ -3,6 +3,7 @@
   import Spark from "../Spark.svelte";
   import Icon from "../Icon.svelte";
   import Kv from "../Kv.svelte";
+  import { twoCols } from "../kvcols";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
   import { caps } from "../caps.svelte";
   import { tr } from "../tr";
@@ -83,10 +84,10 @@
     </div>
     {#if kvShown && info}
       <div class="divider"></div>
-      <div class="kv">
+      <div class="kv" use:twoCols>
         {#if show("adapter")}<Kv label={tr("adapter")} value={info.label} />{/if}
         {#if show("ip")}<Kv label={tr("ip")} value={info.ip} />{/if}
-        {#if info.speed && show("linkSpeed")}<Kv label={tr("linkSpeed")} value={info.speed} />{/if}
+        {#if info.speed && show("linkSpeed") && badgeKind !== "link"}<Kv label={tr("linkSpeed")} value={info.speed} />{/if}
       </div>
     {/if}
     {#if show("totals")}
