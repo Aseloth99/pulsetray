@@ -89,6 +89,10 @@
     const next = fallbackSort(sort, diskOn);
     if (next !== sort) sort = next;
   });
+  // Disk tab: what an app reads and writes apart (↓ read, ↑ write: like the network's down / up), the list still
+  // sorted by the two together. An older backend sends only the sum: then that, as before.
+  const split = (p: Proc): [string, string] | null =>
+    p.diskRead == null || p.diskWrite == null ? null : [rate(p.diskRead), rate(p.diskWrite)];
   const value = (p: Proc): number => ({ cpu: p.cpu, mem: p.mem, disk: p.disk, gpu: p.gpu })[sort];
   const amount = (p: Proc): string => {
     switch (sort) {
@@ -336,7 +340,14 @@
           {/if}
           <span class="n">{clean(p.name)}</span>{#if p.count > 1 && adv && show("multi")}<em>×{p.count}</em>{/if}
         </span>
-        <b>{amount(p)}</b>
+        {#if sort === "disk" && split(p)}
+          {@const [rd, wr] = split(p)!}
+          <b class="io" use:tip={`${tr("read")} ${rd} · ${tr("write")} ${wr}`}
+            ><span class="rw">↓ {rd}</span><span class="rw">↑ {wr}</span><span class="sum">{amount(p)}</span></b
+          >
+        {:else}
+          <b>{amount(p)}</b>
+        {/if}
       </div>
     {/each}
   {/if}
@@ -469,6 +480,10 @@
     margin: 0 -4px;
     padding: 0 4px;
   }
+  /* a size container: a row too narrow for the read / write pair and the name shows the total instead (below) */
+  .row {
+    container: approw / inline-size;
+  }
   .row.menu-on {
     background: color-mix(in srgb, var(--muted) 14%, transparent);
   }
@@ -512,6 +527,32 @@
   b {
     font-weight: 650;
     flex: none;
+  }
+  /* ↓ read and ↑ write side by side; fixed widths keep the columns still while the numbers change */
+  b.io {
+    display: flex;
+    gap: 6px;
+  }
+  /* 5.9em = the widest value ("↓ 999.9 KB/s", 69 px at 12 px) */
+  b.io .rw {
+    min-width: 5.9em;
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  b.io .sum {
+    display: none;
+  }
+  /* Narrow (the classic tile, a narrow advanced column): the total, as before, on one line, so the row keeps its
+     height (the extra-rows maths in +page.svelte measures rows on any tab) and the name its room; read and write
+     are in the tooltip. Stacking the pair instead made each row a line taller on this tab only. */
+  @container approw (max-width: 270px) {
+    b.io .rw {
+      display: none;
+    }
+    b.io .sum {
+      display: inline;
+    }
   }
   .ctx {
     position: fixed;

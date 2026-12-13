@@ -72,8 +72,11 @@ export interface Proc {
   name: string;
   cpu: number;
   mem: number;
-  /** Disk I/O in bytes per second. */
+  /** Disk I/O in bytes per second (read + write). */
   disk: number;
+  /** Of `disk`: bytes read / written per second (missing in an older backend: the list shows `disk` alone). */
+  diskRead?: number;
+  diskWrite?: number;
   gpu: number;
   /** Load on the NPU (0 on a PC without one). */
   npu?: number;

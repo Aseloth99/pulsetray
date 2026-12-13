@@ -32,6 +32,8 @@
     HISTORY_CHOICES,
     TRAY_ICONS,
     HUD_ITEMS,
+    toggleHudItem,
+    moveHudItem,
     DISK_PCTS,
     GPU_TEMPS,
     HOG_PCTS,
@@ -634,34 +636,32 @@
     { id: "health", label: "alertHealth", sub: "alertHealthSub" },
     { id: "hog", label: "alertHog", sub: "alertHogSub", choice: { key: "hogPct", label: "alertHogPct", options: HOG_PCTS, text: pctText } },
   ];
-  let alertTestMsg = $state<{ text: string; bad: boolean } | null>(null);
-  async function testAlert() {
-    try {
-      await invoke("alert_test", { lang: settings.lang });
-      alertTestMsg = { text: tr("alertTestSent"), bad: false };
-    } catch (e) {
-      alertTestMsg = { text: `${tr("alertTestFailed")} ${String(e)}`, bad: true };
-    }
-  }
-
   // Desktop mini gauge: this window owns the settings, Rust shows / places the gauge window (hud.rs).
   $effect(() => {
     invoke("set_hud", { config: $state.snapshot(settings.hud) }).catch(() => {});
   });
   // The same short names the gauge shows (the long tile names didn't fit the narrow popup).
   const hudLabel = (id: HudItem): string =>
-    id === "net" ? tr("hudNet") : id === "disk" ? tr("disk") : id.toUpperCase();
+    id === "net"
+      ? tr("hudNet")
+      : id === "disk"
+        ? tr("disk")
+        : id === "ping"
+          ? tr("ping")
+          : id === "battery"
+            ? tr("battery")
+            : id === "clock"
+              ? tr("hudClock")
+              : id.toUpperCase();
   const HUD_OPACITY = [0.5, 0.6, 0.7, 0.8, 0.9, 1];
   function setHud(change: Partial<typeof settings.hud>) {
     settings.hud = { ...settings.hud, ...change };
     settings.save();
   }
-  function toggleHudItem(id: HudItem) {
-    const has = settings.hud.items.includes(id);
-    // At least one number stays on the gauge.
-    if (has && settings.hud.items.length === 1) return;
-    setHud({ items: HUD_ITEMS.filter((k) => (k === id ? !has : settings.hud.items.includes(k))) });
-  }
+  // At least one number stays on the gauge; a new one goes to the end (Sıra moves it).
+  const toggleHud = (id: HudItem) => setHud({ items: toggleHudItem(settings.hud.items, id) });
+  const moveHud = (id: HudItem, dir: -1 | 1) => setHud({ items: moveHudItem(settings.hud.items, id, dir) });
+  const hudRows = $derived(settings.hud.items.filter((k) => k !== "fps"));
 
   // A longer chart window needs the older samples the backend kept; a shorter one is cut on the next sample.
   let lastHistorySecs = settings.historySecs;
@@ -1487,10 +1487,32 @@
             <span>{tr("hudItems")}</span>
             <div class="seg wrap">
               {#each HUD_ITEMS as id (id)}
-                <button class:on={settings.hud.items.includes(id)} onclick={() => toggleHudItem(id)}>{hudLabel(id)}</button>
+                <button class:on={settings.hud.items.includes(id)} onclick={() => toggleHud(id)}>{hudLabel(id)}</button>
               {/each}
             </div>
           </div>
+          {#if hudRows.length > 1}
+            <div class="row">
+              <span use:tip={tr("hudOrderTip")}>{tr("hudOrder")}</span>
+              <div class="hud-order">
+                {#each hudRows as id, i (id)}
+                  <span class="chip">
+                    <button
+                      type="button"
+                      disabled={i === 0}
+                      aria-label={`${hudLabel(id)}: ${tr("hudEarlier")}`}
+                      onclick={() => moveHud(id, -1)}>‹</button
+                    >{hudLabel(id)}<button
+                      type="button"
+                      disabled={i === hudRows.length - 1}
+                      aria-label={`${hudLabel(id)}: ${tr("hudLater")}`}
+                      onclick={() => moveHud(id, 1)}>›</button
+                    >
+                  </span>
+                {/each}
+              </div>
+            </div>
+          {/if}
           {#if settings.hud.items.includes("fps")}
             <p class="sub hint">{tr("fpsHint")}</p>
             {#if settings.hud.hideFullscreen}<p class="sub hint">{tr("fpsHideFsHint")}</p>{/if}
@@ -1565,12 +1587,6 @@
             </div>
           {/if}
         {/each}
-        <div class="row">
-          <button class="small-btn" onclick={testAlert}>{tr("alertTest")}</button>
-        </div>
-        {#if alertTestMsg}
-          <p class="sub" class:warnline={alertTestMsg.bad}>{alertTestMsg.text}</p>
-        {/if}
       </section>
 
       <section class="card">
@@ -2054,6 +2070,44 @@
     flex-wrap: wrap;
     justify-content: flex-end;
     min-width: 0;
+  }
+  /* the mini gauge's rows in their order, each with ‹ › to move it */
+  .hud-order {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+    min-width: 0;
+  }
+  .hud-order .chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 10px;
+    box-shadow: var(--inset-sm);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .hud-order button {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 7px;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .hud-order button:hover:not(:disabled) {
+    color: var(--text);
+    box-shadow: var(--raised-sm);
+  }
+  .hud-order button:disabled {
+    opacity: 0.25;
+    cursor: default;
   }
   /* Live preview on the left, the choices on the right; narrow windows stack them (preview first). */
   .detail {

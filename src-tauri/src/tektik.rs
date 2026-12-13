@@ -144,6 +144,7 @@ pub trait System {
     fn read_uninstall(&self) -> Option<Entry>;
     fn write_uninstall(&mut self, values: &Entry) -> Result<(), String>;
     fn delete_uninstall(&mut self);
+    fn delete_uninstall_value(&mut self, name: &str);
     fn run_values(&self) -> Vec<(String, String)>;
     fn delete_run(&mut self, name: &str);
     /// Processes (other than this one) whose program file is inside one of the folders.
@@ -212,6 +213,10 @@ fn foreign(entry: &Option<Entry>, s: &Setup) -> bool {
     };
     let location = text("InstallLocation");
     if !location.is_empty() {
+        // Both there: the file system decides (8.3 names, case); otherwise the text.
+        if let (Ok(a), Ok(b)) = (std::fs::canonicalize(&location), std::fs::canonicalize(&s.install_dir)) {
+            return a != b;
+        }
         let dir = |p: &str| norm(p).trim_end_matches('\\').to_string();
         return dir(&location) != dir(&s.install_dir.to_string_lossy());
     }
@@ -237,6 +242,48 @@ fn foreign_exe(entry: &Option<Entry>) -> Option<PathBuf> {
     exe.is_file().then_some(exe)
 }
 
+/// The program part of a command line: `"C:\a b\x.exe" /S` or `C:\a\x.exe /S` -> `C:\...\x.exe`.
+fn command_path(cmd: &str) -> PathBuf {
+    let cmd = cmd.trim();
+    if let Some(rest) = cmd.strip_prefix('"') {
+        return PathBuf::from(rest.split('"').next().unwrap_or(""));
+    }
+    match cmd.to_ascii_lowercase().find(".exe") {
+        Some(i) => PathBuf::from(&cmd[..i + 4]),
+        None => PathBuf::from(cmd),
+    }
+}
+
+/// Is anything of that foreign install still on disk: its program (DisplayIcon), its uninstaller (UninstallString)
+/// or its folder (InstallLocation)? Any one of them keeps the entry. A missing or unusual DisplayIcon (another value
+/// type is not read at all), or an exe away for a moment (an update, an antivirus hold), must not make a live install
+/// look stale.
+fn foreign_alive(entry: &Option<Entry>) -> bool {
+    if foreign_exe(entry).is_some() {
+        return true;
+    }
+    let Some(e) = entry else { return false };
+    if let Some(RegVal::Text(u)) = e.get("UninstallString")
+        && !u.trim().is_empty()
+        && command_path(u).is_file()
+    {
+        return true;
+    }
+    match e.get("InstallLocation") {
+        Some(RegVal::Text(l)) => {
+            let l = l.trim().trim_matches('"');
+            !l.is_empty() && Path::new(l).is_dir()
+        }
+        _ => false,
+    }
+}
+
+/// A foreign entry with its install still there: the setup program's live install, never touched here. A foreign
+/// entry with nothing of it left on disk is stale: ours to replace or remove.
+fn theirs(entry: &Option<Entry>, s: &Setup) -> bool {
+    foreign(entry, s) && foreign_alive(entry)
+}
+
 fn displayed_version(entry: &Option<Entry>) -> String {
     match entry.as_ref().and_then(|e| e.get("DisplayVersion")) {
         Some(RegVal::Text(v)) => v.clone(),
@@ -251,11 +298,19 @@ pub fn install(s: &Setup, sys: &mut dyn System, ui: &mut dyn Ui, args: &[String]
     let entry = sys.read_uninstall();
     // Installed with the setup program: open that copy (it updates itself) instead of a second one that would
     // take over its Settings entry and its shortcuts.
-    if foreign(&entry, s)
-        && let Some(other) = foreign_exe(&entry)
-    {
-        return sys.launch(&other, args).is_ok();
+    if foreign(&entry, s) {
+        if let Some(other) = foreign_exe(&entry) {
+            return sys.launch(&other, args).is_ok();
+        }
+        // Its folder or uninstaller is there but its exe can't be found (an update in progress, an unusual
+        // DisplayIcon): its entry and files are left alone, and this copy goes on as the portable app.
+        if foreign_alive(&entry) {
+            return false;
+        }
     }
+    // A stale foreign entry (nothing of it is left): replaced as a whole, and its version says nothing about ours.
+    let stale = foreign(&entry, s);
+    let entry = if stale { None } else { entry };
     let newer_there = target.is_file() && version_tuple(&displayed_version(&entry)) > version_tuple(&s.version);
     // The very same exe already installed (a second double-click, a re-run while it runs): just open it.
     if !newer_there && !same_file(&s.exe, &target) {
@@ -271,12 +326,18 @@ pub fn install(s: &Setup, sys: &mut dyn System, ui: &mut dyn Ui, args: &[String]
             std::fs::rename(&part, &target).map_err(|e| e.to_string())?;
             // CopyFileEx carried the download's "from the Internet" mark: the installed copy must not warn again.
             let _ = std::fs::remove_file(format!("{}:Zone.Identifier", target.display()));
+            if stale {
+                sys.delete_uninstall();
+            }
             sys.write_uninstall(&entry_values(s, true))
         })();
         if let Err(e) = copied {
             ui.tell(&s.text("failed").replace("{error}", &e));
             return false;
         }
+    } else if stale {
+        sys.delete_uninstall();
+        let _ = sys.write_uninstall(&entry_values(s, true));
     }
     // A shortcut that cannot be made does not undo the installation: the program is installed and listed.
     for lnk in s.shortcuts() {
@@ -299,13 +360,29 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The installed copy updated itself: fix the version Settings > Apps shows (an entry that is gone stays gone).
+/// The installed copy started: keep its Settings > Apps entry right.
+/// - It updated itself: fix the version shown.
+/// - Not listed (the setup program's uninstaller removes the shared entry; a registry cleaner) or listed under a
+///   stale foreign entry: list it again, since the program is installed and runs.
+/// - The setup program took the entry over (it was run after us): its values stay, except our quiet uninstall
+///   command, which silent uninstallers would otherwise run instead of its own.
 pub fn refresh(s: &Setup, sys: &mut dyn System) {
     if !same(&s.exe, &s.installed_exe()) {
         return;
     }
     let entry = sys.read_uninstall();
-    if entry.is_some() && !foreign(&entry, s) && displayed_version(&entry) != s.version {
+    if theirs(&entry, s) {
+        if let Some(RegVal::Text(q)) = entry.as_ref().and_then(|e| e.get("QuietUninstallString"))
+            && inside(q, &s.install_dir)
+        {
+            sys.delete_uninstall_value("QuietUninstallString");
+        }
+        return;
+    }
+    if entry.is_none() || foreign(&entry, s) {
+        sys.delete_uninstall();
+        let _ = sys.write_uninstall(&entry_values(s, true));
+    } else if displayed_version(&entry) != s.version {
         let _ = sys.write_uninstall(&entry_values(s, false));
     }
 }
@@ -337,8 +414,8 @@ pub fn uninstall(s: &Setup, sys: &mut dyn System, ui: &mut dyn Ui, quiet: bool) 
             let _ = std::fs::remove_file(&lnk);
         }
     }
-    if !foreign(&sys.read_uninstall(), s) {
-        sys.delete_uninstall(); // the setup program's entry (same name) stays: it uninstalls its own copy
+    if !theirs(&sys.read_uninstall(), s) {
+        sys.delete_uninstall(); // the setup program's live entry (same name) stays: it uninstalls its own copy
     }
     if !quiet {
         ui.tell(&s.text("removed")); // before the delayed delete: the open box keeps this exe locked
@@ -462,6 +539,13 @@ impl System for TestSystem {
     fn delete_uninstall(&mut self) {
         let mut l = load(&self.file);
         l.uninstall = None;
+        save(&self.file, &l);
+    }
+    fn delete_uninstall_value(&mut self, name: &str) {
+        let mut l = load(&self.file);
+        if let Some(e) = l.uninstall.as_mut() {
+            e.remove(name);
+        }
         save(&self.file, &l);
     }
     fn run_values(&self) -> Vec<(String, String)> {
@@ -803,6 +887,16 @@ pub mod win {
             }
         }
 
+        fn delete_uninstall_value(&mut self, name: &str) {
+            if let Some(key) = open(UNINSTALL_KEY, KEY_SET_VALUE) {
+                let n = wide(name);
+                unsafe {
+                    let _ = RegDeleteValueW(key, PCWSTR(n.as_ptr()));
+                    let _ = RegCloseKey(key);
+                }
+            }
+        }
+
         fn run_values(&self) -> Vec<(String, String)> {
             values(RUN_KEY)
                 .into_iter()
@@ -903,6 +997,7 @@ pub mod win {
             Ok(())
         }
         fn delete_uninstall(&mut self) {}
+        fn delete_uninstall_value(&mut self, _n: &str) {}
         fn run_values(&self) -> Vec<(String, String)> {
             Vec::new()
         }
@@ -955,6 +1050,11 @@ mod tests {
         }
         fn delete_uninstall(&mut self) {
             self.entry = None;
+        }
+        fn delete_uninstall_value(&mut self, name: &str) {
+            if let Some(e) = self.entry.as_mut() {
+                e.remove(name);
+            }
         }
         fn run_values(&self) -> Vec<(String, String)> {
             self.run.clone()
@@ -1184,6 +1284,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn theirs_check(e: &Entry, s: &Setup) -> bool {
+        theirs(&Some(e.clone()), s)
+    }
+
+    #[test]
+    fn a_command_line_gives_its_program() {
+        assert_eq!(command_path(r#""C:\a b\un.exe" /S"#), PathBuf::from(r"C:\a b\un.exe"));
+        assert_eq!(command_path(r"C:\a\Un.EXE /S"), PathBuf::from(r"C:\a\Un.EXE"));
+        assert_eq!(command_path(r"  C:\a\x.exe  "), PathBuf::from(r"C:\a\x.exe"));
+        assert_eq!(command_path(r"C:\a\x"), PathBuf::from(r"C:\a\x"));
+    }
+
     #[test]
     fn the_setup_programs_install_is_opened_and_its_entry_never_touched() {
         let dir = temp("nsis");
@@ -1212,12 +1324,62 @@ mod tests {
         assert_eq!(sys.entry, Some(theirs.clone()));
         assert_eq!(uninstall(&ours, &mut sys, &mut Answers { answers: vec![true], ..Default::default() }, false), 0);
         assert_eq!(sys.entry, Some(theirs.clone()), "the setup program's entry stays");
-        // a stale entry (its program is gone) is replaced by a normal install
+        // ours-then-setup: the setup program kept our quiet uninstall command in its entry; our copy drops it
+        let mut mixed = theirs.clone();
+        mixed.insert(
+            "QuietUninstallString".into(),
+            RegVal::Text(format!("\"{}\" --kaldir --sessiz", s.installed_exe().display())),
+        );
+        let mut sys = Fake { entry: Some(mixed), ..Default::default() };
+        refresh(&ours, &mut sys);
+        assert_eq!(sys.entry, Some(theirs.clone()), "only our quiet command went");
+
+        // still installed although its exe can't be found (an update in progress) or DisplayIcon is missing: its
+        // folder and uninstaller say it is live, so nothing of it is touched and this copy runs as the portable app
+        std::fs::write(nsis.join("uninstall.exe"), b"u").unwrap();
+        std::fs::remove_file(nsis.join("pulsetray.exe")).unwrap();
+        let mut no_icon = theirs.clone();
+        no_icon.remove("DisplayIcon");
+        for entry in [theirs.clone(), no_icon] {
+            assert!(theirs_check(&entry, &s), "{entry:?}");
+            let mut sys = Fake { entry: Some(entry.clone()), ..Default::default() };
+            assert!(!install(&s, &mut sys, &mut Answers::default(), &[]));
+            assert!(sys.launched.is_empty());
+            assert_eq!(sys.entry, Some(entry.clone()));
+            refresh(&ours, &mut sys);
+            assert_eq!(sys.entry, Some(entry.clone()));
+            uninstall(&ours, &mut sys, &mut Answers { answers: vec![true], ..Default::default() }, false);
+            assert_eq!(sys.entry, Some(entry.clone()), "the live entry stays");
+            std::fs::create_dir_all(&s.install_dir).unwrap();
+            std::fs::copy(&s.exe, s.installed_exe()).unwrap();
+        }
+        // only the uninstaller left (the folder named differently): still live
+        let mut moved = theirs.clone();
+        moved.insert("InstallLocation".into(), q(&dir.join("elsewhere")));
+        assert!(theirs_check(&moved, &s));
+
+        // a stale entry (its program is gone), even with a NEWER version: replaced as a whole by a normal install
         std::fs::remove_dir_all(&nsis).unwrap();
         let _ = std::fs::remove_dir_all(&s.install_dir);
-        let mut sys = Fake { entry: Some(theirs), ..Default::default() };
+        let mut stale = theirs.clone();
+        stale.insert("DisplayVersion".into(), RegVal::Text("9.9.9".into()));
+        stale.insert("HelpLink".into(), RegVal::Text("https://example.invalid".into()));
+        let mut sys = Fake { entry: Some(stale.clone()), ..Default::default() };
         assert!(install(&s, &mut sys, &mut Answers::default(), &[]));
         assert!(s.installed_exe().is_file());
+        assert!(!foreign(&sys.entry, &s));
+        assert_eq!(text(&sys.entry, "DisplayVersion"), s.version);
+        assert!(!sys.entry.as_ref().unwrap().contains_key("HelpLink"), "no leftovers of the stale entry");
+        // ... also when our copy is already there (no copy needed)
+        let mut sys = Fake { entry: Some(stale.clone()), ..Default::default() };
+        assert!(install(&s, &mut sys, &mut Answers::default(), &[]));
+        assert!(!foreign(&sys.entry, &s));
+        // a stale foreign entry is removed by our uninstall and repaired by our refresh
+        let mut sys = Fake { entry: Some(stale.clone()), ..Default::default() };
+        uninstall(&ours, &mut sys, &mut Answers { answers: vec![true], ..Default::default() }, false);
+        assert!(sys.entry.is_none());
+        let mut sys = Fake { entry: Some(stale), ..Default::default() };
+        refresh(&ours, &mut sys);
         assert!(!foreign(&sys.entry, &s));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1256,6 +1418,13 @@ mod tests {
         let portable = Setup { exe: dir.join("PulseTray.exe"), version: "9.0".into(), ..setup(&dir) };
         refresh(&portable, &mut sys);
         assert_eq!(text(&sys.entry, "DisplayVersion"), "1.0.22", "a portable copy does not touch it");
+        // removed behind its back (the setup program's uninstaller deletes the shared entry): listed again
+        let kept = sys.entry.take();
+        refresh(&installed, &mut sys);
+        assert_eq!(text(&sys.entry, "DisplayName"), "PulseTray");
+        assert_eq!(text(&sys.entry, "DisplayVersion"), "1.0.22");
+        refresh(&portable, &mut sys);
+        sys.entry = kept;
 
         let t = s.installed_exe().display().to_string();
         sys.run = vec![

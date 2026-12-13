@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 pub const LABEL: &str = "hud";
 pub const MIN_OPACITY: f32 = 0.5;
-pub const ITEMS: [&str; 6] = ["fps", "cpu", "ram", "gpu", "net", "disk"];
+pub const ITEMS: [&str; 10] = ["fps", "cpu", "ram", "gpu", "vram", "net", "disk", "ping", "battery", "clock"];
 const FILE: &str = "hud.json";
 /// How much of the gauge must still be on a monitor for a saved position to be reused (px).
 const MIN_VISIBLE: i32 = 40;
@@ -41,9 +41,15 @@ impl Default for HudConfig {
 }
 
 impl HudConfig {
-    /// Known items only, each once, in the canonical order; opacity in range.
+    /// Known items only, each once, in the order the user chose; opacity in range.
     pub fn sanitized(mut self) -> Self {
-        self.items = ITEMS.iter().filter(|k| self.items.iter().any(|i| i == *k)).map(|k| k.to_string()).collect();
+        let mut items: Vec<String> = Vec::new();
+        for i in &self.items {
+            if ITEMS.contains(&i.as_str()) && !items.contains(i) {
+                items.push(i.clone());
+            }
+        }
+        self.items = items;
         // Snapped to the steps Settings offers, so an older value (0.85, 0.95) still lights one of the buttons.
         self.opacity =
             if self.opacity.is_finite() { ((self.opacity * 10.0).round() / 10.0).clamp(MIN_OPACITY, 1.0) } else { 0.9 };
@@ -100,14 +106,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitize_keeps_known_items_in_order_and_clamps_opacity() {
+    fn sanitize_keeps_known_items_in_the_chosen_order_and_clamps_opacity() {
         let c = HudConfig {
-            items: ["net", "bogus", "cpu", "net"].map(String::from).to_vec(),
+            items: ["net", "bogus", "cpu", "net", "clock"].map(String::from).to_vec(),
             opacity: 7.0,
             ..Default::default()
         }
         .sanitized();
-        assert_eq!(c.items, vec!["cpu", "net"]);
+        assert_eq!(c.items, vec!["net", "cpu", "clock"], "the user's order, each once, unknown ones dropped");
         assert_eq!(c.opacity, 1.0);
         assert!(c.shows("cpu") && !c.shows("gpu"));
         assert_eq!(HudConfig { opacity: f32::NAN, ..Default::default() }.sanitized().opacity, 0.9);

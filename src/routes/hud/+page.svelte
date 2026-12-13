@@ -7,6 +7,7 @@
   import { tr, pc } from "#lib/tr.ts";
   import {
     settings,
+    GATEWAY,
     HUD_ITEMS,
     HUD_MIN_OPACITY,
     STYLE_MODES,
@@ -17,7 +18,7 @@
     type ThemeMode,
   } from "#lib/settings.svelte.ts";
   import type { Lang } from "#lib/i18n.ts";
-  import { primaryGpu, type Metrics } from "#lib/metrics.svelte.ts";
+  import { primaryGpu, gpuMemShare, type Metrics, type PingSample } from "#lib/metrics.svelte.ts";
   import { rate, celsius } from "#lib/format.ts";
 
   /**
@@ -46,11 +47,29 @@
 
   type Row = { id: HudItem; label: string; value: string; value2?: string; pct?: number; color: string; tip?: string };
   const pct = (used: number, total: number) => (total > 0 ? (used / total) * 100 : 0);
+
+  /**
+   * The latest round trip while pings are measured: a test from the Ping tile, or its continuous mode (that one
+   * measures only while the popup is open). The first target that isn't the gateway (the router answers in about
+   * 1 ms, which says little about the connection), then keeps to it. null: no row. The row goes when no sample has come
+   * for PING_STALE_MS (a stopped test, a paused continuous mode, a hidden Ping tile), so it never shows an old number.
+   */
+  let ping = $state<{ target: string; rtt: number | null; at: number } | null>(null);
+  const PING_STALE_MS = 4000;
+  function onPing(running: boolean, samples: PingSample[]) {
+    const s = samples.find((x) => x.target === ping?.target) ?? samples.find((x) => x.target !== GATEWAY) ?? samples[0];
+    if (s) ping = { target: s.target, rtt: s.rtt, at: Date.now() };
+    else if (!running) ping = null;
+  }
+  function dropStalePing() {
+    if (ping && Date.now() - ping.at > PING_STALE_MS) ping = null;
+  }
+  const clock = (lang: string) => new Date().toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
   const rows = $derived.by((): Row[] => {
     if (!m) return [];
     const out: Row[] = [];
-    // always the canonical order (CPU, RAM, GPU, ...), whatever order an older settings file stored
-    for (const id of HUD_ITEMS.filter((k) => k !== "fps" && cfg.items.includes(k))) {
+    // in the order the user chose (Settings > Mini Gauge > Order); FPS has its own place on top
+    for (const id of cfg.items.filter((k) => k !== "fps" && HUD_ITEMS.includes(k))) {
       if (id === "cpu") {
         // like the GPU row: the temperature next to the load when there is a sensor
         const temp = m.cpuTempC != null ? ` · ${celsius(m.cpuTempC)}` : "";
@@ -68,6 +87,31 @@
         out.push({ id, label: tr("hudNet"), value: `↓ ${rate(m.netDown)}`, value2: `↑ ${rate(m.netUp)}`, color: "var(--net)" });
       } else if (id === "disk") {
         out.push({ id, label: tr("disk"), value: pc(m.diskActive), pct: m.diskActive, color: "var(--disk)" });
+      } else if (id === "vram") {
+        const g = primaryGpu(m.gpus);
+        const share = g ? gpuMemShare(g) : null;
+        if (share == null) continue;
+        out.push({ id, label: "VRAM", value: pc(share), pct: share, color: "var(--gpu)" });
+      } else if (id === "ping") {
+        if (!ping) continue; // only while a ping test runs
+        out.push({
+          id,
+          label: tr("ping"),
+          value: ping.rtt == null ? "—" : `${Math.round(ping.rtt)} ms`,
+          color: "var(--net)",
+          tip: ping.target,
+        });
+      } else if (id === "battery") {
+        if (!m.battery.present) continue;
+        out.push({
+          id,
+          label: tr("battery"),
+          value: `${pc(m.battery.percent)}${m.battery.charging ? " ⚡" : ""}`,
+          pct: m.battery.percent,
+          color: "var(--bat)",
+        });
+      } else if (id === "clock") {
+        out.push({ id, label: tr("hudClock"), value: clock(settings.lang), color: "var(--muted)" });
       }
     }
     return out;
@@ -108,9 +152,9 @@
     invoke("set_hud_size", { width: card.offsetWidth, height: card.offsetHeight }).catch(() => {});
   }
   $effect(() => {
-    rows.length;
+    rows.map((r) => r.id).join();
     fpsView === null;
-    cfg.items.length;
+    cfg.items.join();
     settings.lang;
     reportSize();
   });
@@ -134,7 +178,21 @@
     invoke<Metrics>("get_metrics")
       .then((v) => (m = v))
       .catch(() => {});
-    const unMetrics = listen<Metrics>("metrics", (e) => (m = e.payload));
+    const unMetrics = listen<Metrics>("metrics", (e) => {
+      m = e.payload;
+      dropStalePing(); // the metrics come every second, pings or not
+    });
+    invoke<{ status: { running: boolean }; targets: { target: string; hist: (number | null)[] }[] }>("get_ping_state")
+      .then((s) => {
+        // only a running test: a continuous mode's history may be minutes old (the gauge would show it for 4 s)
+        if (!s.status.running) return;
+        const t = s.targets.find((x) => x.target !== GATEWAY) ?? s.targets[0];
+        if (t) onPing(true, [{ target: t.target, ip: null, rtt: t.hist.at(-1) ?? null }]);
+      })
+      .catch(() => {});
+    const unPing = listen<{ status: { running: boolean }; samples: PingSample[] }>("ping", (e) =>
+      onPing(e.payload.status.running, e.payload.samples),
+    );
     const unLook = listen<{ theme: ThemeMode; lang: Lang; style?: StyleMode }>("hud-look", (e) => {
       settings.theme = e.payload.theme;
       settings.langPref = e.payload.lang; // already the language in use (the gauge never saves)
@@ -148,6 +206,7 @@
     return () => {
       mq.removeEventListener("change", onMq);
       unMetrics.then((f) => f());
+      unPing.then((f) => f());
       unCfg.then((f) => f());
       unLook.then((f) => f());
     };
@@ -220,6 +279,10 @@
     --k-gpu: #8f1b44;
     --k-net: #095243;
     --k-disk: #7a3706;
+    --k-vram: var(--k-gpu);
+    --k-ping: var(--k-net);
+    --k-battery: #105230;
+    --k-clock: var(--muted);
   }
   :global(:root[data-theme="dark"]) .card {
     --k-fps: var(--bat);
@@ -230,6 +293,7 @@
     --k-gpu: var(--gpu);
     --k-net: var(--net);
     --k-disk: var(--disk);
+    --k-battery: var(--bat);
   }
   /*
    * Glass style (see glass.css): an opaque-like gradient, never below the card's own opacity (--alpha, 50 % and

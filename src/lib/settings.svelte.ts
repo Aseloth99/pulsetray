@@ -61,9 +61,8 @@ export interface Size {
   h: number;
 }
 
-/** What the desktop mini gauge can show, in its order (FPS on top for games, then CPU, RAM, GPU — like the tiles). */
-export const HUD_ITEMS = ["fps", "cpu", "ram", "gpu", "net", "disk"] as const;
-export type HudItem = (typeof HUD_ITEMS)[number];
+import { cleanHudItems, type HudItem } from "./hudorder.ts";
+export { HUD_ITEMS, toggleHudItem, moveHudItem, type HudItem } from "./hudorder.ts";
 
 /** Desktop mini gauge (see hud.rs). Only the main window writes it; Rust gets it with `set_hud`. */
 export interface HudSettings {
@@ -91,7 +90,7 @@ function cleanHud(raw: unknown): HudSettings {
   const base = defaultHud();
   if (!raw || typeof raw !== "object") return base;
   const r = raw as Partial<HudSettings>;
-  const items = Array.isArray(r.items) ? HUD_ITEMS.filter((k) => r.items!.includes(k)) : base.items;
+  const items = cleanHudItems(r.items, base.items);
   const op = Number(r.opacity);
   return {
     on: r.on === true,
@@ -103,7 +102,8 @@ function cleanHud(raw: unknown): HudSettings {
 }
 
 /** "gateway" = the current default gateway; everything else is a host name or IPv4 address. */
-export const DEFAULT_PING_TARGETS = ["gateway", "1.1.1.1", "8.8.8.8"];
+export const GATEWAY = "gateway";
+export const DEFAULT_PING_TARGETS = [GATEWAY, "1.1.1.1", "8.8.8.8"];
 
 interface Stored {
   theme: ThemeMode;

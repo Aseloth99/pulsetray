@@ -56,7 +56,7 @@
     up: { series: "net.up", fmt: rate, bytes: true, floor: 1024, label: tr("upload"), color: "var(--disk)" },
     total: { series: "net.total", fmt: rate, bytes: true, floor: 1024, label: tr("netTotalRate"), color: "var(--net)" },
   }));
-  const kvShown = $derived(info != null && (show("adapter") || show("ip") || (show("linkSpeed") && !!info.speed)));
+  const kvShown = $derived(info != null && (show("adapter") || show("ip") || (show("linkSpeed") && !!info.speed && badgeKind !== "link")));
 </script>
 
 <Tile

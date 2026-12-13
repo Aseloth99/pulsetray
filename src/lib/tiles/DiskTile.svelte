@@ -2,6 +2,7 @@
   import Tile from "../Tile.svelte";
   import Bar from "../Bar.svelte";
   import Kv from "../Kv.svelte";
+  import KvPair from "../KvPair.svelte";
   import { twoCols } from "../kvcols";
   import { lower, tr, pc } from "../tr";
   import type { Key } from "../i18n";
@@ -121,7 +122,8 @@
   );
   const badgeKind = $derived(caps.badge("disk"));
   const activeRow = $derived(show("active") && !(adv && badgeKind === "active"));
-  const tempRow = $derived(!!hottest && show("temp") && !(adv && badgeKind === "temp"));
+  // Only where the temperature is not already on screen: not in the badge, not in the health list below.
+  const tempRow = $derived(!!hottest && show("temp") && !(adv && badgeKind === "temp") && !show("health"));
   // A row that says what the header badge already says is left out (the badge is right above it).
   const kvShown = $derived(
     activeRow || show("read") || show("write") || tempRow || (show("models") && models.length > 0),
@@ -133,7 +135,7 @@
       ? offerKind({
           tile: "disk",
           missing: caps.missing,
-          shown: (opt) => opt === "temp" && (show("health") || settings.badgeOf("disk") === "temp"),
+          shown: (opt) => opt === "temp" && (show("health") || show("temp") || settings.badgeOf("disk") === "temp"),
           lhmOn: settings.lhm,
           report: m.sensors,
           hidden: { install: settings.sensorOfferHidden, migrate: settings.sensorMigrateHidden },
@@ -213,10 +215,16 @@
     <ChartStack tile="disk" defs={CHARTS} height={56} who={sel ? undefined : "disk"} />
     {#if kvShown}
       <div class="divider"></div>
-      <div class="kv" use:twoCols>
+      <div class="kv dense" use:twoCols>
         {#if activeRow}<Kv label={tr("active")} value={pc(cur.active)} title={sum} />{/if}
-        {#if show("read")}<Kv label={tr("read")} value={rate(cur.read)} title={sum} />{/if}
-        {#if show("write")}<Kv label={tr("write")} value={rate(cur.write)} title={sum} />{/if}
+        <!-- read and write side by side on one line, whatever the width (like the classic view's line) -->
+        {#if show("read") && show("write")}
+          <KvPair a={[tr("read"), rate(cur.read)]} b={[tr("write"), rate(cur.write)]} title={sum} />
+        {:else if show("read")}
+          <Kv label={tr("read")} value={rate(cur.read)} title={sum} />
+        {:else if show("write")}
+          <Kv label={tr("write")} value={rate(cur.write)} title={sum} />
+        {/if}
         {#if tempRow && hottest}
           <Kv label={tr("temperature")} value={celsius(hottest.tempC as number)} title={`${tr("driveTemp")} · ${modelOf(hottest)}`} />
         {/if}

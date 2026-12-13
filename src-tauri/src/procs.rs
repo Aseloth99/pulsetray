@@ -18,6 +18,10 @@ pub struct ProcNow {
     pub mem: u64,
     /// Bytes read + written per second.
     pub disk: f64,
+    /// Bytes read per second (part of `disk`).
+    pub read: f64,
+    /// Bytes written per second (part of `disk`).
+    pub write: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,13 +35,15 @@ struct Raw {
     /// User + kernel time, 100 ns units.
     cpu: u64,
     mem: u64,
-    /// Bytes read + written since start.
-    io: u64,
+    /// Bytes read since start.
+    read: u64,
+    /// Bytes written since start.
+    write: u64,
 }
 
 #[derive(Default)]
 pub struct ProcTable {
-    prev: HashMap<u32, (i64, u64, u64)>,
+    prev: HashMap<u32, (i64, u64, u64, u64)>,
     at: Option<Instant>,
     /// Reused between calls; u64 keeps it 8-byte aligned, which the system call needs.
     buf: Vec<u64>,
@@ -50,7 +56,7 @@ impl ProcTable {
         let now = Instant::now();
         let prev_at = self.at.replace(now);
         let prev = std::mem::take(&mut self.prev);
-        self.prev = raw.iter().map(|r| (r.pid, (r.create, r.cpu, r.io))).collect();
+        self.prev = raw.iter().map(|r| (r.pid, (r.create, r.cpu, r.read, r.write))).collect();
         let dt = now.duration_since(prev_at?).as_secs_f64();
         (dt > 0.0).then(|| rates(&raw, &prev, dt, cores))
     }
@@ -125,22 +131,26 @@ fn parse_pagefiles(b: &[u8], page: u64) -> (u64, u64) {
     (total, in_use.min(total))
 }
 
-fn rates(raw: &[Raw], prev: &HashMap<u32, (i64, u64, u64)>, dt: f64, cores: usize) -> Vec<ProcNow> {
+fn rates(raw: &[Raw], prev: &HashMap<u32, (i64, u64, u64, u64)>, dt: f64, cores: usize) -> Vec<ProcNow> {
     // CPU time all cores together could have spent in `dt`, in 100 ns units.
     let budget = dt * 1e7 * cores.max(1) as f64;
     raw.iter()
         .map(|r| {
             // Same pid and start time = the same process; otherwise it started since the last reading.
-            let (cpu0, io0) = match prev.get(&r.pid) {
-                Some(&(create, cpu, io)) if create == r.create => (cpu, io),
-                _ => (0, 0),
+            let (cpu0, read0, write0) = match prev.get(&r.pid) {
+                Some(&(create, cpu, read, write)) if create == r.create => (cpu, read, write),
+                _ => (0, 0, 0),
             };
+            let read = r.read.saturating_sub(read0) as f64 / dt;
+            let write = r.write.saturating_sub(write0) as f64 / dt;
             ProcNow {
                 pid: r.pid,
                 name: r.name.clone(),
                 cpu: (r.cpu.saturating_sub(cpu0) as f64 / budget * 100.0).min(100.0) as f32,
                 mem: r.mem,
-                disk: r.io.saturating_sub(io0) as f64 / dt,
+                disk: read + write,
+                read,
+                write,
             }
         })
         .collect()
@@ -222,7 +232,8 @@ fn parse(b: &[u8], base: usize) -> Vec<Raw> {
                 create: u64_at(off + CREATE_TIME) as i64,
                 cpu: u64_at(off + USER_TIME).saturating_add(u64_at(off + KERNEL_TIME)),
                 mem: if private > 0 { private } else { u64_at(off + WORKING_SET) },
-                io: u64_at(off + READ_BYTES).saturating_add(u64_at(off + WRITE_BYTES)),
+                read: u64_at(off + READ_BYTES),
+                write: u64_at(off + WRITE_BYTES),
             });
         }
         let next = u32_at(off + NEXT) as usize;
@@ -273,7 +284,7 @@ mod tests {
         let b = fake_buffer();
         let raw = parse(&b, b.as_ptr() as usize);
         assert_eq!(raw.len(), 2);
-        assert_eq!(raw[0], Raw { pid: 6300, parent: 812, name: "vmmem".into(), create: 111, cpu: 5_000_000, mem: 8 << 30, io: 150 });
+        assert_eq!(raw[0], Raw { pid: 6300, parent: 812, name: "vmmem".into(), create: 111, cpu: 5_000_000, mem: 8 << 30, read: 100, write: 50 });
         assert_eq!(raw[1].name, "çay.exe");
         assert_eq!(raw[1].mem, 4096, "falls back to the working set");
     }
@@ -289,15 +300,16 @@ mod tests {
     #[test]
     fn cpu_share_is_of_all_cores_and_a_reused_pid_starts_from_zero() {
         let now = vec![
-            Raw { pid: 1, parent: 0, name: "a".into(), create: 10, cpu: 30_000_000, mem: 0, io: 2_000 },
-            Raw { pid: 2, parent: 0, name: "b".into(), create: 99, cpu: 1_000_000, mem: 0, io: 0 },
+            Raw { pid: 1, parent: 0, name: "a".into(), create: 10, cpu: 30_000_000, mem: 0, read: 1_500, write: 500 },
+            Raw { pid: 2, parent: 0, name: "b".into(), create: 99, cpu: 1_000_000, mem: 0, read: 0, write: 0 },
         ];
         // pid 1 used 2 s of CPU time in 1 s on a 4-core machine = 50 % of the whole CPU; pid 2 is a new process
         // that reuses an old pid (other start time): all of its 0.1 s counts.
-        let prev = HashMap::from([(1, (10, 10_000_000, 1_000)), (2, (5, 900_000_000, 0))]);
+        let prev = HashMap::from([(1, (10, 10_000_000, 800, 200)), (2, (5, 900_000_000, 0, 0))]);
         let r = rates(&now, &prev, 1.0, 4);
         assert!((r[0].cpu - 50.0).abs() < 1e-3, "{}", r[0].cpu);
         assert!((r[0].disk - 1000.0).abs() < 1e-6);
+        assert!((r[0].read - 700.0).abs() < 1e-6 && (r[0].write - 300.0).abs() < 1e-6, "read and write apart");
         assert!((r[1].cpu - 2.5).abs() < 1e-3, "{}", r[1].cpu);
     }
 

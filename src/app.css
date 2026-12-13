@@ -121,6 +121,10 @@ button {
 .kv.two > :not(.kv-row) {
   grid-column: 1 / -1;
 }
+/* Disk: a short row after the read / write line fills the place next to "Active" instead of leaving it empty */
+.kv.two.dense {
+  grid-auto-flow: row dense;
+}
 .model {
   font-size: 12px;
   font-weight: 600;

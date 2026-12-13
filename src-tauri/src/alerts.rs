@@ -359,15 +359,6 @@ fn drive_model(drives: &[DriveStatic], index: u32, tr: bool) -> String {
         .unwrap_or_else(|| if tr { format!("Disk {index}") } else { format!("Drive {index}") })
 }
 
-/// The test notification behind the "Send a test" button.
-pub fn test_alert(lang: &str) -> Alert {
-    if lang == "en" {
-        Alert { title: "Test Notification".into(), body: "Alerts will look like this.".into() }
-    } else {
-        Alert { title: "Deneme Bildirimi".into(), body: "Uyarılar böyle görünecek.".into() }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,14 +530,16 @@ mod tests {
 
     #[test]
     fn a_notification_is_titled_with_the_event_not_with_the_app() {
-        for lang in ["tr", "en"] {
-            let a = test_alert(lang);
-            assert!(!a.title.contains("PulseTray"), "{}", a.title);
-            // Title Case: every word starts with a capital
-            assert!(a.title.split(' ').all(|w| w.chars().next().is_some_and(char::is_uppercase)), "{}", a.title);
-        }
-        assert_eq!(test_alert("tr").title, "Deneme Bildirimi");
-        assert_eq!(test_alert("en").title, "Test Notification");
+        let (cfg, mut e, t) = (all_on(), Engine::default(), Instant::now());
+        let mut m = base();
+        m.procs_sampled = true;
+        m.top_cpu = vec![ProcInfo { name: "vmmem".into(), cpu: 78.0, ..Default::default() }];
+        e.check(&cfg, &m, &[], t);
+        let a = e.check(&cfg, &m, &[], t + Duration::from_secs(301));
+        assert_eq!(a.len(), 1);
+        assert!(!a[0].title.contains("PulseTray"), "{}", a[0].title);
+        // Title Case: every word starts with a capital
+        assert!(a[0].title.split(' ').all(|w| w.chars().next().is_some_and(char::is_uppercase)), "{}", a[0].title);
     }
 
     #[test]

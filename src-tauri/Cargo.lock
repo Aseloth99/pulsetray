@@ -2785,7 +2785,7 @@ dependencies = [
 
 [[package]]
 name = "pulsetray"
-version = "1.0.21"
+version = "1.0.22"
 dependencies = [
  "base64 0.22.1",
  "notify-rust",

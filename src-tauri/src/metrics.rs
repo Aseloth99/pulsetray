@@ -79,8 +79,11 @@ pub struct ProcInfo {
     pub name: String,
     pub cpu: f32,
     pub mem: u64,
-    /// Disk I/O in bytes per second.
+    /// Disk I/O in bytes per second (read + write).
     pub disk: f64,
+    /// Of `disk`: bytes read / written per second.
+    pub disk_read: f64,
+    pub disk_write: f64,
     pub gpu: f32,
     /// Load on the NPU (0 on a PC without one).
     pub npu: f32,
@@ -851,6 +854,8 @@ impl Sampler {
                     e.cpu = (e.cpu + p.cpu).min(100.0);
                     e.mem += p.mem;
                     e.disk += p.disk;
+                    e.disk_read += p.read;
+                    e.disk_write += p.write;
                     if gpu_fresh {
                         e.gpu += c.gpu_pids.get(&p.pid).copied().unwrap_or(0.0);
                         e.npu = (e.npu + c.npu_pids.get(&p.pid).copied().unwrap_or(0.0)).min(100.0);

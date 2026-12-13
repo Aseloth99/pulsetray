@@ -313,22 +313,6 @@ fn set_alerts(state: AppStateRef<'_>, config: alerts::AlertConfig) {
     *state.alerts.lock().unwrap() = config.sanitized();
 }
 
-/// Settings > Alerts > "Send a test": Windows shows it (or the error is shown under the button).
-#[tauri::command]
-async fn alert_test(app: AppHandle, lang: String) -> Result<(), String> {
-    let a = alerts::test_alert(&lang);
-    let data_dir = app.path().app_data_dir().ok();
-    let h = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        toast::Toaster::new(&toast::app_id(&h), data_dir).show(&a.title, &a.body, {
-            let h = h.clone();
-            move || open_from_toast(&h)
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 /// Battery history page: Windows' battery report, at most every 10 minutes unless `force`.
 /// Errors: "no_battery" (a PC without one) or powercfg's own message.
 #[tauri::command]
@@ -1972,7 +1956,6 @@ pub fn run() {
             top_apps_at,
             battery_history,
             set_alerts,
-            alert_test,
             set_popup_width,
             set_popup_height,
             popup_settled,
@@ -2323,8 +2306,9 @@ pub fn run() {
                     }
                     let mut features = *state.features.lock().unwrap();
                     let tray_mode = trayicon::Mode::from_u8(state.tray_mode.load(Ordering::Relaxed));
-                    // A GPU number in the tray (or on the mini gauge) needs the GPU counters even when the GPU tile is off.
-                    features.gpu |= tray_mode == trayicon::Mode::Gpu || (hud_shown && hud_cfg.shows("gpu"));
+                    // A GPU number in the tray (or on the mini gauge: load or VRAM) needs the GPU counters even when the
+                    // GPU tile is off.
+                    features.gpu |= tray_mode == trayicon::Mode::Gpu || (hud_shown && (hud_cfg.shows("gpu") || hud_cfg.shows("vram")));
                     let alert_cfg = state.alerts.lock().unwrap().clone();
                     features.alerts = alert_cfg.any();
                     // The temperature alert needs the GPU sensors in the background too.
