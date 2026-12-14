@@ -36,6 +36,10 @@ pub struct Pdh {
     core_perf: Option<PDH_HCOUNTER>,
     thermal: Option<PDH_HCOUNTER>,
     energy: Option<PDH_HCOUNTER>,
+    /// Per logical processor "% Performance Limit" (100 = nothing holds it back) and "Performance Limit Flags"
+    /// (why it is held back), see `CpuLimit`.
+    perf_limit: Option<PDH_HCOUNTER>,
+    perf_limit_flags: Option<PDH_HCOUNTER>,
 }
 
 // PDH handles are plain integers; we only ever touch them from the sampler thread.
@@ -83,6 +87,8 @@ impl Pdh {
                 core_perf: add(w!("\\Processor Information(*)\\% Processor Performance")),
                 thermal: add(w!("\\Thermal Zone Information(*)\\High Precision Temperature")),
                 energy: add(w!("\\Energy Meter(*)\\Power")),
+                perf_limit: add(w!("\\Processor Information(*)\\% Performance Limit")),
+                perf_limit_flags: add(w!("\\Processor Information(*)\\Performance Limit Flags")),
             };
             // Rate counters need a first sample to diff against.
             PdhCollectQueryData(query);
@@ -164,6 +170,14 @@ impl Pdh {
                 .map(|(_, v)| (*v / 1000.0) as f32)
         };
         pick("pkg").or_else(|| pick("pp0")).filter(|w| (0.05..500.0).contains(w))
+    }
+
+    /// How far Windows lets the CPU run right now, and why not further (see `CpuLimit`); `None` where the counters
+    /// don't exist (older Windows, some virtual machines).
+    pub fn cpu_limit(&self) -> Option<CpuLimit> {
+        let pct = unsafe { read_array(self.perf_limit?) };
+        let flags = self.perf_limit_flags.map(|c| unsafe { read_array(c) }).unwrap_or_default();
+        cpu_limit_of(&pct, &flags)
     }
 
     /// Disk active time, 0..100 (same definition as Task Manager).
@@ -248,6 +262,73 @@ pub struct PhysDisk {
     /// Bytes per second.
     pub read: f64,
     pub write: f64,
+}
+
+/// What holds the CPU back right now, from Windows' processor power management ("Processor Information" counters,
+/// no admin rights needed).
+///
+/// * `pct` is "% Performance Limit": the share of its full performance the processors may use (100 = no limit).
+/// * `flags` is "Performance Limit Flags". Microsoft documents no meaning for this counter's bits, but its values are
+///   those of the processor power management's limit reasons (PEP_PPM_PERF_CONSTRAINTS.LimitReasons):
+///   1 = thermal (an out-of-band thermal condition), 2 = power (keeping the processor within the hardware's power
+///   safety limits), 4 = domain dependency (its voltage / clock depends on another device). Other bits are "other".
+/// * `reasons` names them for a limit that is on (`pct` below 100); "policy" when no flag is set: then the cap comes
+///   from the power plan (its "maximum processor state") or the power source (battery saver). Empty = not limited.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuLimit {
+    pub pct: f32,
+    pub flags: u32,
+    pub reasons: Vec<&'static str>,
+}
+
+/// Below this "% Performance Limit" the CPU counts as limited (the counter reads a whole 100 when it isn't; a
+/// fraction under it is rounding of the average over the processors, not a limit).
+const LIMITED_BELOW: f64 = 99.5;
+
+pub const LIMIT_THERMAL: u32 = 0x1;
+pub const LIMIT_POWER: u32 = 0x2;
+pub const LIMIT_DOMAIN: u32 = 0x4;
+
+/// The names of a limit's reasons (see `CpuLimit`): empty when `pct` is no limit.
+pub fn cpu_limit_reasons(pct: f64, flags: u32) -> Vec<&'static str> {
+    if pct >= LIMITED_BELOW {
+        return Vec::new();
+    }
+    if flags == 0 {
+        return vec!["policy"];
+    }
+    let mut out = Vec::new();
+    for (bit, name) in [(LIMIT_THERMAL, "thermal"), (LIMIT_POWER, "power"), (LIMIT_DOMAIN, "dependency")] {
+        if flags & bit != 0 {
+            out.push(name);
+        }
+    }
+    if flags & !(LIMIT_THERMAL | LIMIT_POWER | LIMIT_DOMAIN) != 0 {
+        out.push("other");
+    }
+    out
+}
+
+/// The limit from the two counters' rows (instance name, value). The share is the `_Total` row (the average over the
+/// processors) or, without one, the average of the processors' own rows; the flags are those of every processor
+/// together (a `_Total` of bits could be a sum, which would garble them), the `_Total` row only when there are no
+/// per-processor rows. `None` without any usable share (a 0 share is a counter that doesn't work, not a stopped CPU).
+fn cpu_limit_of(pct: &[(String, f64)], flags: &[(String, f64)]) -> Option<CpuLimit> {
+    let is_cpu = |name: &str| {
+        name.split_once(',').is_some_and(|(g, i)| g.trim().parse::<u32>().is_ok() && i.trim().parse::<u32>().is_ok())
+    };
+    let usable = |v: f64| v.is_finite() && v > 0.0;
+    let total = pct.iter().find(|(n, v)| n == "_Total" && usable(*v)).map(|(_, v)| *v);
+    let cores: Vec<f64> = pct.iter().filter(|(n, v)| is_cpu(n) && usable(*v)).map(|(_, v)| *v).collect();
+    let share = total.or_else(|| (!cores.is_empty()).then(|| cores.iter().sum::<f64>() / cores.len() as f64))?;
+    let share = share.min(100.0);
+    let bits = |v: f64| if v.is_finite() && v >= 0.0 && v <= u32::MAX as f64 { v.round() as u32 } else { 0 };
+    let mut f = flags.iter().filter(|(n, _)| is_cpu(n)).fold(0u32, |acc, (_, v)| acc | bits(*v));
+    if !flags.iter().any(|(n, _)| is_cpu(n)) {
+        f = flags.iter().find(|(n, _)| n == "_Total").map_or(0, |(_, v)| bits(*v));
+    }
+    Some(CpuLimit { pct: share as f32, flags: f, reasons: cpu_limit_reasons(share, f) })
 }
 
 /// A `PhysicalDisk` instance name: `0 C:` -> (0, "C:"), `1 D: E:` -> (1, "D: E:"), `2` -> (2, ""). The `_Total` row
@@ -453,6 +534,75 @@ mod tests {
             assert!(!d.is_empty(), "this PC has no PhysicalDisk counters");
             assert!(d.iter().all(|x| (0.0..=100.0).contains(&x.active) && x.read >= 0.0 && x.write >= 0.0));
         }
+    }
+
+    #[test]
+    #[ignore = "reads this machine's counters: run with --ignored --nocapture"]
+    fn live_cpu_limit() {
+        let p = super::Pdh::new().unwrap();
+        for _ in 0..3 {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            p.collect();
+            let rows = |c: Option<super::PDH_HCOUNTER>| c.map(|c| unsafe { super::read_array(c) }).unwrap_or_default();
+            println!("% Performance Limit: {:?}", rows(p.perf_limit));
+            println!("Performance Limit Flags: {:?}", rows(p.perf_limit_flags));
+            println!("-> {:?}", p.cpu_limit());
+        }
+        assert!(p.cpu_limit().is_some(), "this PC has no Performance Limit counters");
+    }
+
+    fn rows(list: &[(&str, f64)]) -> Vec<(String, f64)> {
+        list.iter().map(|(n, v)| (n.to_string(), *v)).collect()
+    }
+
+    #[test]
+    fn an_unlimited_cpu_has_no_reasons() {
+        let pct = rows(&[("_Total", 100.0), ("0,_Total", 100.0), ("0,0", 100.0), ("0,1", 100.0)]);
+        let flags = rows(&[("_Total", 0.0), ("0,_Total", 0.0), ("0,0", 0.0), ("0,1", 0.0)]);
+        let l = super::cpu_limit_of(&pct, &flags).unwrap();
+        assert_eq!((l.pct, l.flags), (100.0, 0));
+        assert!(l.reasons.is_empty());
+        // a share a hair under 100 is rounding of the average, not a limit
+        assert!(super::cpu_limit_of(&rows(&[("_Total", 99.6)]), &[]).unwrap().reasons.is_empty());
+    }
+
+    #[test]
+    fn the_flag_bits_name_the_reasons() {
+        let pct = rows(&[("_Total", 85.0), ("0,0", 70.0), ("0,1", 100.0)]);
+        let l = super::cpu_limit_of(&pct, &rows(&[("0,0", 1.0), ("0,1", 0.0)])).unwrap();
+        assert_eq!((l.pct, l.flags, l.reasons.clone()), (85.0, 1, vec!["thermal"]), "the total's share, the processors' bits");
+        let l = super::cpu_limit_of(&pct, &rows(&[("0,0", 2.0), ("0,1", 4.0)])).unwrap();
+        assert_eq!((l.flags, l.reasons), (6, vec!["power", "dependency"]), "the bits of all processors together");
+        let l = super::cpu_limit_of(&pct, &rows(&[("0,0", 1.0), ("0,1", 8.0)])).unwrap();
+        assert_eq!(l.reasons, ["thermal", "other"], "a bit without a known meaning is named as other, not guessed");
+        // a _Total of bits may be a sum of every processor's (1 + 1 = 2 would read as "power"): the processors decide
+        let l = super::cpu_limit_of(&pct, &rows(&[("_Total", 2.0), ("0,0", 1.0), ("0,1", 1.0)])).unwrap();
+        assert_eq!(l.reasons, ["thermal"]);
+        // only a _Total row: it is all there is
+        assert_eq!(super::cpu_limit_of(&pct, &rows(&[("_Total", 1.0)])).unwrap().reasons, ["thermal"]);
+    }
+
+    #[test]
+    fn a_limit_without_flags_is_the_power_plan_or_the_battery() {
+        let l = super::cpu_limit_of(&rows(&[("_Total", 50.0)]), &rows(&[("0,0", 0.0)])).unwrap();
+        assert_eq!(l.reasons, ["policy"]);
+        // no flags counter at all: the same
+        assert_eq!(super::cpu_limit_of(&rows(&[("_Total", 50.0)]), &[]).unwrap().reasons, ["policy"]);
+        assert_eq!(super::cpu_limit_reasons(100.0, 1), Vec::<&str>::new(), "flags alone are no limit");
+    }
+
+    #[test]
+    fn broken_or_missing_limit_counters_say_nothing() {
+        assert_eq!(super::cpu_limit_of(&[], &[]), None);
+        assert_eq!(super::cpu_limit_of(&rows(&[("_Total", 0.0), ("0,0", 0.0)]), &[]), None, "a 0 share is a dead counter");
+        assert_eq!(super::cpu_limit_of(&rows(&[("_Total", f64::NAN)]), &[]), None);
+        // no _Total: the processors' average; over 100 is capped
+        let l = super::cpu_limit_of(&rows(&[("0,0", 80.0), ("0,1", 60.0), ("0,_Total", 1.0)]), &[]).unwrap();
+        assert_eq!(l.pct, 70.0);
+        assert_eq!(super::cpu_limit_of(&rows(&[("_Total", 140.0)]), &[]).unwrap().pct, 100.0);
+        // a nonsense flag value is no bits
+        let l = super::cpu_limit_of(&rows(&[("_Total", 80.0)]), &rows(&[("0,0", -1.0), ("0,1", f64::NAN)])).unwrap();
+        assert_eq!((l.flags, l.reasons), (0, vec!["policy"]));
     }
 
     const DGPU: &str = "luid_0x00000000_0x0fe650bb";

@@ -74,3 +74,44 @@ test("the app list's GPU tabs hang together with the backend and the settings", 
   assert.match(rust, /pub top_gpu_by_adapter: Vec<AdapterProcs>,/, "serialized as topGpuByAdapter (camelCase)");
   assert.match(rust, /pub struct AdapterProcs \{\s+pub luid: String,\s+pub procs: Vec<ProcInfo>,/);
 });
+
+test("the GPU tile's header badge per card: the chosen reading, or the load where the card has no such sensor", () => {
+  const s = (o = {}) => ({ powerW: 120, tempC: 60, powerLimitW: 200, ...o });
+  assert.equal(g.gpuBadgeShows("temp", s()), "temp");
+  assert.equal(g.gpuBadgeShows("temp", s({ tempC: null })), "usage", "an iGPU without a temperature sensor");
+  assert.equal(g.gpuBadgeShows("power", s({ powerW: null })), "usage");
+  assert.equal(g.gpuBadgeShows("power", s()), "power");
+  assert.equal(g.gpuBadgeShows("vram", s({ tempC: null, powerW: null })), "vram", "every card has memory");
+  assert.equal(g.gpuBadgeShows("none", s()), "none");
+  assert.equal(g.gpuBadgeShows("usage", s()), "usage");
+  assert.equal(g.gpuPowerSaysMore(s()), true, "120 / 200 W");
+  assert.equal(g.gpuPowerSaysMore(s({ powerLimitW: null })), false);
+  assert.equal(g.gpuPowerSaysMore(s({ powerLimitW: 0 })), false);
+});
+
+test("the card the GPU tile shows: its selected tab, else the primary one (also when that card is gone)", () => {
+  const cards = [
+    { luid: "a", name: "AMD Radeon(TM) Graphics", vramTotal: 512 * 1024 ** 2 },
+    { luid: "b", name: "NVIDIA GeForce RTX 4070", vramTotal: 12 * 1024 ** 3 },
+  ];
+  assert.equal(g.shownGpu(cards, null)?.luid, "b");
+  assert.equal(g.shownGpu(cards, "a")?.luid, "a");
+  assert.equal(g.shownGpu(cards, "gone")?.luid, "b");
+  assert.equal(g.shownGpu([], "a"), undefined);
+});
+
+test("Customize judges the GPU card the tile shows: the iGPU tab without a temperature has the load in its badge", async () => {
+  const d = await lib("tiledetail");
+  const ctx = (sensors) => ({
+    why: () => undefined,
+    shown: () => true,
+    badge: g.gpuBadgeShows("temp", sensors),
+    saysMore: (r) => r === "power" && g.gpuPowerSaysMore(sensors),
+  });
+  const dgpu = { powerW: 120, tempC: 60, powerLimitW: 200 };
+  const igpu = { powerW: null, tempC: null, powerLimitW: null };
+  assert.equal(d.rowChip("gpu", "temp", ctx(dgpu)), "badge");
+  assert.equal(d.rowChip("gpu", "usage", ctx(dgpu)), "on");
+  assert.equal(d.rowChip("gpu", "temp", ctx(igpu)), "on");
+  assert.equal(d.rowChip("gpu", "usage", ctx(igpu)), "badge", "the iGPU's badge falls back to its load");
+});

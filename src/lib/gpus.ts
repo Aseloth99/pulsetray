@@ -31,6 +31,27 @@ export function primaryGpu<T extends GpuRef>(gpus: T[]): T | undefined {
   return gpus.reduce<T | undefined>((best, g) => (!best || g.vramTotal > best.vramTotal ? g : best), undefined);
 }
 
+/** The card the GPU tile shows: its selected tab (`store.gpuTab`), else the primary one. */
+export function shownGpu<T extends GpuRef>(gpus: T[], tab: string | null | undefined): T | undefined {
+  return gpus.find((g) => g.luid === tab) ?? primaryGpu(gpus);
+}
+
+/**
+ * Which reading the GPU tile's header badge shows for a card: the chosen one (`badge`, after the PC-wide fallbacks
+ * of `caps.badge`), or the load where this card has no such sensor. The tile and its Customize chips both go by it:
+ * the row it names is left out of the card (tiledetail.ts `badgeRows`).
+ */
+export function gpuBadgeShows(badge: string, s: { powerW: number | null; tempC: number | null }): string {
+  if (badge === "none") return "none";
+  if (badge === "power" && s.powerW != null) return "power";
+  if (badge === "vram") return "vram";
+  if (badge === "temp" && s.tempC != null) return "temp";
+  return "usage";
+}
+
+/** The power row also names the card's limit ("120 / 200 W"): it says more than a power badge and stays. */
+export const gpuPowerSaysMore = (s: { powerLimitW: number | null }): boolean => !!s.powerLimitW;
+
 /** Short tab names; identical cards get a number so they can be told apart. */
 export function gpuLabels(gpus: { name: string }[]): string[] {
   const names = gpus.map((g) => shortName(g.name));

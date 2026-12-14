@@ -37,19 +37,31 @@ test("rows that wrap span both columns; the grid gap matches the measurement", (
 });
 
 test("a detail row does not repeat what the header badge already says", () => {
+  // the rule is one mapping (tiledetail.ts badgeRows, tested in tiledetail.test.mjs); each tile goes by it with what
+  // its badge really shows
   const disk = read("src/lib/tiles/DiskTile.svelte");
-  assert.match(disk, /activeRow = \$derived\(show\("active"\) && !\(adv && badgeKind === "active"\)\)/);
-  assert.match(disk, /tempRow = \$derived\(!!hottest && show\("temp"\) && !\(adv && badgeKind === "temp"\) && !show\("health"\)\)/);
-  assert.match(read("src/lib/tiles/CpuTile.svelte"), /show\("temp"\) && !tempBadge/);
-  assert.match(read("src/lib/tiles/CpuTile.svelte"), /show\("power"\) && badgeKind !== "power"/);
+  assert.match(disk, /activeRow = \$derived\(show\("active"\) && !inBadge\("disk", badgeShows, "active"\)\)/);
+  assert.match(disk, /tempRow = \$derived\(!!hottest && show\("temp"\) && !inBadge\("disk", badgeShows, "temp"\) && !covered\("temp"\)\)/);
+  assert.match(disk, /badgeShows = \$derived\(!adv \? "none" : badgeKind === "temp" && !hottest \? "none" : badgeKind\)/, "no badge in the classic view");
+  const cpu = read("src/lib/tiles/CpuTile.svelte");
+  assert.match(cpu, /show\("temp"\) && !inBadge\("cpu", badgeShows, "temp"\)/);
+  assert.match(cpu, /show\("power"\) && !inBadge\("cpu", badgeShows, "power"\)/);
   const gpu = read("src/lib/tiles/GpuTile.svelte");
-  assert.match(gpu, /show\("usage"\) && badgeShows\(gpu\) !== "usage"/);
-  assert.match(gpu, /show\("temp"\) && badgeShows\(gpu\) !== "temp"/);
-  assert.match(read("src/lib/tiles/MemoryTile.svelte"), /show\("commit"\) && m\.commitLimit && badgeKind !== "commit"/);
+  assert.match(gpu, /show\("usage"\) && !inBadge\("gpu", shows, "usage"\)/);
+  assert.match(gpu, /show\("temp"\) && !inBadge\("gpu", shows, "temp"\)/);
+  assert.match(gpu, /show\("power"\) && !inBadge\("gpu", shows, "power", gpuPowerSaysMore\(s\)\)/, "with a limit the power row says more");
+  assert.match(gpu, /\{@const shows = gpuBadgeShows\(badgeKind, s\)\}/, "the same rule as the Customize chips (gpus.ts)");
+  assert.match(read("src/lib/tiles/MemoryTile.svelte"), /show\("commit"\) && m\.commitLimit && !inBadge\("memory", shown, "commit"\)/);
+  assert.match(read("src/lib/tiles/NpuTile.svelte"), /show\("usage"\) && !inBadge\("npu", badgeShows\(npu\), "usage"\)/);
   const net = read("src/lib/tiles/NetworkTile.svelte");
-  assert.match(net, /show\("linkSpeed"\) && badgeKind !== "link"/);
-  assert.match(net, /show\("linkSpeed"\) && !!info\.speed && badgeKind !== "link"\)\)\);/, "no empty block when only that row was left");
-  assert.match(read("src/lib/tiles/SystemTile.svelte"), /show\("uptime"\) && settings\.badgeOf\("system"\) === "none"/);
+  assert.match(net, /linkRow = \$derived\(show\("linkSpeed"\) && !!info\?\.speed && !inBadge\("network", badgeKind, "linkSpeed"\)\)/);
+  assert.match(net, /kvShown = \$derived\(info != null && \(show\("adapter"\) \|\| show\("ip"\) \|\| linkRow\)\)/, "no empty block when only that row was left");
+  assert.match(read("src/lib/tiles/SystemTile.svelte"), /show\("uptime"\) && !inBadge\("system", settings\.badgeOf\("system"\), "uptime"\)/);
+  // no tile decides it on its own any more
+  for (const f of ["CpuTile", "GpuTile", "MemoryTile", "NpuTile", "NetworkTile", "DiskTile", "SystemTile"]) {
+    const src = read(`src/lib/tiles/${f}.svelte`);
+    assert.doesNotMatch(src, /show\("\w+"\)[^}\n]*(badgeKind !== |badgeShows\(gpu\) !== |&& !tempBadge|badgeOf\("system"\) === "none")/, f);
+  }
 });
 
 test("the standalone detail blocks measure themselves for two columns (not the ones beside a donut)", () => {

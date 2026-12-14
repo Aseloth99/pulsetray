@@ -5,12 +5,13 @@
     value,
     title,
     wrap = false,
-  }: { label: string; value: string; title?: string; wrap?: boolean } = $props();
+    tone,
+  }: { label: string; value: string; title?: string; wrap?: boolean; tone?: "warn" | "bad" } = $props();
 </script>
 
 <div class="kv-row" class:span={wrap} title={title ? undefined : value} use:tip={title ?? ""}>
   <span class="k">{label}</span>
-  <span class="v" class:wrap>{value}</span>
+  <span class="v {tone ?? ''}" class:wrap>{value}</span>
 </div>
 
 <style>
@@ -32,6 +33,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .v.warn {
+    color: var(--warn-text);
+  }
+  .v.bad {
+    color: var(--danger);
   }
   .v.wrap {
     white-space: normal;

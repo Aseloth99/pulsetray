@@ -3,7 +3,8 @@
 //!
 //! * Windows' own WDDM perf interface (D3DKMT, what Task Manager uses): temperature, fan, memory and
 //!   core clock. Works for any driver that implements it; integrated GPUs often leave fields at 0.
-//! * NVIDIA's NVML (nvml.dll ships with the driver): adds power draw / power limit and fills gaps.
+//! * NVIDIA's NVML (nvml.dll ships with the driver): adds power draw / power limit, why the card holds its clock
+//!   back (`limit_reasons`) and fills gaps.
 //!
 //! Every value is optional; a field that a driver doesn't report simply stays None and the UI hides it.
 
@@ -32,6 +33,31 @@ pub struct GpuSensors {
     pub fan_pct: Option<u32>,
     pub power_w: Option<f32>,
     pub power_limit_w: Option<f32>,
+    /// Why the card runs below its full clock right now (NVML's clock event reasons, see `nvml_limit_reasons`):
+    /// "power", "thermal", "hwThermal", "hwSlowdown", "powerBrake"; empty = nothing limits it. `None` = not known
+    /// (not an NVIDIA card, or a driver too old to say).
+    pub limit_reasons: Option<Vec<&'static str>>,
+}
+
+/// NVML's clock event ("throttle") reason bits that are a limit worth showing, and their names. The others are not:
+/// 0x1 GPU idle, 0x2 applications clocks setting, 0x10 sync boost, 0x100 display clock setting.
+const NVML_LIMITS: [(u64, &str); 5] = [
+    (0x4, "power"),       // SwPowerCap: the card is at its power limit
+    (0x20, "thermal"),    // SwThermalSlowdown: the driver lowers the clock because the card is too hot
+    (0x40, "hwThermal"),  // HwThermalSlowdown: the card's own thermal protection
+    (0x8, "hwSlowdown"),  // HwSlowdown: the hardware slows itself down (heat or power)
+    (0x80, "powerBrake"), // HwPowerBrakeSlowdown: an external power brake (the power supply / the system)
+];
+
+/// HwSlowdown is also set whenever the card's thermal protection or the power brake slows it down (NVML: "this is
+/// an indicator of" those): with either of them it is the same event and is not named twice.
+const HW_SLOWDOWN: u64 = 0x8;
+const HW_SLOWDOWN_CAUSES: u64 = 0x40 | 0x80;
+
+/// The limit reasons of an NVML clock event reason mask (bits NVML does not document are left out, not guessed).
+pub fn nvml_limit_reasons(mask: u64) -> Vec<&'static str> {
+    let mask = if mask & HW_SLOWDOWN_CAUSES != 0 { mask & !HW_SLOWDOWN } else { mask };
+    NVML_LIMITS.iter().filter(|(bit, _)| mask & bit != 0).map(|(_, name)| *name).collect()
 }
 
 /// `luid_0x00000000_0x000145a3` -> LUID
@@ -126,6 +152,7 @@ type FnName = unsafe extern "C" fn(Dev, *mut c_char, u32) -> i32;
 type FnTemp = unsafe extern "C" fn(Dev, i32, *mut u32) -> i32;
 type FnU32 = unsafe extern "C" fn(Dev, *mut u32) -> i32;
 type FnClock = unsafe extern "C" fn(Dev, i32, *mut u32) -> i32;
+type FnU64 = unsafe extern "C" fn(Dev, *mut u64) -> i32;
 type FnShutdown = unsafe extern "C" fn() -> i32;
 
 struct Nvml {
@@ -139,6 +166,9 @@ struct Nvml {
     limit: FnU32,
     fan: FnU32,
     clock: FnClock,
+    /// nvmlDeviceGetCurrentClocksEventReasons (drivers from 2023 on) or its older name
+    /// nvmlDeviceGetCurrentClocksThrottleReasons; optional: a driver without either still gives everything else.
+    reasons: Option<FnU64>,
 }
 
 // The library handle and function pointers are process-wide and thread-safe to call (NVML is).
@@ -172,6 +202,8 @@ fn load_nvml() -> Option<Nvml> {
             limit: sym(lib, b"nvmlDeviceGetPowerManagementLimit\0")?,
             fan: sym(lib, b"nvmlDeviceGetFanSpeed\0")?,
             clock: sym(lib, b"nvmlDeviceGetClockInfo\0")?,
+            reasons: sym(lib, b"nvmlDeviceGetCurrentClocksEventReasons\0")
+                .or_else(|| sym(lib, b"nvmlDeviceGetCurrentClocksThrottleReasons\0")),
         })
     }
 }
@@ -311,6 +343,12 @@ fn query_nvml(n: &Nvml, gpu_name: &str, dxgi_nvidia: &[String]) -> Result<Option
         if (n.clock)(dev, 2, &mut v) == 0 {
             s.mem_mhz = Some(v);
         }
+        if let Some(reasons) = n.reasons {
+            let mut mask = 0u64;
+            if reasons(dev, &mut mask) == 0 {
+                s.limit_reasons = Some(nvml_limit_reasons(mask));
+            }
+        }
         Ok(Some(s))
     }
 }
@@ -329,6 +367,7 @@ pub fn read(luid: &str, name: &str, dxgi_nvidia: &[String]) -> GpuSensors {
                 fan_pct: n.fan_pct,
                 power_w: n.power_w,
                 power_limit_w: n.power_limit_w,
+                limit_reasons: n.limit_reasons,
             };
         }
     }
@@ -379,6 +418,23 @@ mod tests {
         for rc in [0, 2, 3, 6] {
             assert!(!nvml_is_broken(rc), "{rc}");
         }
+    }
+
+    #[test]
+    fn only_documented_limit_bits_are_named() {
+        assert_eq!(nvml_limit_reasons(0), Vec::<&str>::new());
+        // idle, applications clocks, sync boost, display clock: not limits worth showing
+        assert_eq!(nvml_limit_reasons(0x1 | 0x2 | 0x10 | 0x100), Vec::<&str>::new());
+        assert_eq!(nvml_limit_reasons(0x4), ["power"]);
+        assert_eq!(nvml_limit_reasons(0x1 | 0x4 | 0x20), ["power", "thermal"]);
+        assert_eq!(nvml_limit_reasons(0x8 | 0x40 | 0x80), ["hwThermal", "powerBrake"]);
+        // HwSlowdown alone is named; with its cause (thermal protection, power brake) it is the same event, once
+        assert_eq!(nvml_limit_reasons(0x8), ["hwSlowdown"]);
+        assert_eq!(nvml_limit_reasons(0x8 | 0x40), ["hwThermal"]);
+        assert_eq!(nvml_limit_reasons(0x8 | 0x80), ["powerBrake"]);
+        assert_eq!(nvml_limit_reasons(0x4 | 0x8), ["power", "hwSlowdown"], "a power cap is no cause of HwSlowdown");
+        // an undocumented bit (NVML's "unknown" is the top one) is not guessed at
+        assert_eq!(nvml_limit_reasons(1 << 63 | 0x200), Vec::<&str>::new());
     }
 
     #[test]

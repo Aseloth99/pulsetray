@@ -4,14 +4,15 @@
   import Kv from "../Kv.svelte";
   import KvPair from "../KvPair.svelte";
   import { twoCols } from "../kvcols";
-  import { lower, tr, pc } from "../tr";
+  import { lower, tr, pc, spanText } from "../tr";
   import type { Key } from "../i18n";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
   import Icon from "../Icon.svelte";
   import OptionMenu from "../OptionMenu.svelte";
   import { rate, pct, size, sizePair, namesSize, celsius, trPossessive } from "../format";
   import { MAX_TABS, ownsMount, tabLabel, fullLabel, seriesPrefix, diskKey, findDisk } from "../disks";
-  import type { QuickPick } from "../tiledetail";
+  import { coveredBy, inBadge, type QuickPick } from "../tiledetail";
+  import { driveThrottle, tmtLines, THROTTLE_TEXT, type DriveThrottle } from "../limits";
   import { settings } from "../settings.svelte";
   import { caps } from "../caps.svelte";
   import { store, type Metrics, type DiskHealth } from "../metrics.svelte";
@@ -96,6 +97,9 @@
   function details(h: DiskHealth): string {
     const n = h.nvme;
     const lines = [modelOf(h)];
+    // what the slowdown line means, while there is one (it goes with the "Heat Slowdown" row)
+    const now = show("throttle") ? driveThrottle(h) : null;
+    if (now) lines.push(throttleTip(h, now));
     if (n) {
       if (n.criticalWarning) lines.push(tr("criticalWarning"));
       lines.push(
@@ -104,12 +108,22 @@
         fill("unsafeShutdowns", n.unsafeShutdowns),
         fill("powerCycles", n.powerCycles.toLocaleString()),
         fill("dataRead", decimal(n.readBytes)),
+        ...tmtLines(n, tr, spanText, count),
       );
     }
     if (h.warnC != null && h.critC != null) lines.push(fill("tempLimits", celsius(h.warnC), celsius(h.critC)));
     return lines.join("\n");
   }
+  // --- Isıdan yavaşlama (limits.ts `driveThrottle`): only while it happens, in the warning colour
+  function throttleTip(h: DiskHealth, k: DriveThrottle): string {
+    return k === "hot" ? tr("throttleHotTip").replace("{n}", celsius(h.warnC as number)) : tr("throttleTip");
+  }
+
   const shownHealth = $derived(sel ? health.filter((h) => h.index === sel.index) : health);
+  /** The drives slowing down because of heat (or at their warning temperature) among those the tile shows. */
+  const throttling = $derived(
+    shownHealth.map((h) => ({ h, k: driveThrottle(h) })).filter((x): x is { h: DiskHealth; k: DriveThrottle } => x.k != null),
+  );
   /** Disks that don't answer the health query (typically behind a USB bridge): named, so their absence isn't a mystery. */
   const unread = $derived(
     (store.hw?.drives ?? []).filter(
@@ -121,9 +135,18 @@
     shownHealth.filter((h) => h.tempC != null).sort((a, b) => (b.tempC as number) - (a.tempC as number))[0],
   );
   const badgeKind = $derived(caps.badge("disk"));
-  const activeRow = $derived(show("active") && !(adv && badgeKind === "active"));
+  /** What the badge really shows: a drive temperature only when one is read (tiledetail.ts `badgeRows`). */
+  const badgeShows = $derived(!adv ? "none" : badgeKind === "temp" && !hottest ? "none" : badgeKind);
+  /** A row whose value another row that is on already shows (the drives' temperatures in the health list). */
+  const covered = (row: string) => {
+    const by = coveredBy("disk", row);
+    return !!by && show(by);
+  };
+  const activeRow = $derived(show("active") && !inBadge("disk", badgeShows, "active"));
   // Only where the temperature is not already on screen: not in the badge, not in the health list below.
-  const tempRow = $derived(!!hottest && show("temp") && !(adv && badgeKind === "temp") && !show("health"));
+  const tempRow = $derived(!!hottest && show("temp") && !inBadge("disk", badgeShows, "temp") && !covered("temp"));
+  /** Drives slowing down because of heat get a line of their own when the health list (which names it) is off. */
+  const throttleRows = $derived(adv && show("throttle") && !covered("throttle") ? throttling : []);
   // A row that says what the header badge already says is left out (the badge is right above it).
   const kvShown = $derived(
     activeRow || show("read") || show("write") || tempRow || (show("models") && models.length > 0),
@@ -213,6 +236,12 @@
 
   {#if adv}
     <ChartStack tile="disk" defs={CHARTS} height={56} who={sel ? undefined : "disk"} />
+    {#each throttleRows as { h, k } (h.index)}
+      <div class="throttle" use:tip={details(h)}>
+        <span class="tname">{modelOf(h)}</span>
+        <span class="tstate">{tr(THROTTLE_TEXT[k])}</span>
+      </div>
+    {/each}
     {#if kvShown}
       <div class="divider"></div>
       <div class="kv dense" use:twoCols>
@@ -264,6 +293,10 @@
               {#if h.tempC != null}<span class="temp {tempTone(h)}">{celsius(h.tempC)}</span>{/if}
             </span>
           </div>
+          {#if show("throttle") && driveThrottle(h)}
+            {@const k = driveThrottle(h) as DriveThrottle}
+            <span class="hsum tstate">{tr(THROTTLE_TEXT[k])}</span>
+          {/if}
           {#if summary(h)}<span class="hsum">{summary(h)}</span>{/if}
         </div>
       {/each}
@@ -479,5 +512,28 @@
     color: var(--muted);
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+  /* a drive slowing itself down because of heat (or at its warning temperature): only while it is so */
+  .tstate {
+    color: var(--warn-text);
+    font-weight: 600;
+  }
+  .throttle {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 11.5px;
+    min-width: 0;
+  }
+  .throttle .tname {
+    color: var(--muted);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .throttle .tstate {
+    flex: none;
   }
 </style>

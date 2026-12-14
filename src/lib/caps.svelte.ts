@@ -2,7 +2,17 @@ import type { Key } from "./i18n";
 import type { Metrics } from "./metrics.svelte";
 import { store } from "./metrics.svelte";
 import { settings, type TileId } from "./settings.svelte";
-import { DETAIL, addedChart, movedChart, removedChart, replacedChart, type QuickPick } from "./tiledetail";
+import {
+  DETAIL,
+  addedChart,
+  movedChart,
+  removedChart,
+  replacedChart,
+  rowChip,
+  type QuickPick,
+  type RowChip,
+} from "./tiledetail";
+import { gpuBadgeShows, gpuPowerSaysMore, shownGpu } from "./gpus";
 
 /** Extra, per-view availability of a chart (e.g. the GPU shown has no power sensor); the global `why` still applies. */
 export type ChartHas = (id: string) => boolean;
@@ -13,12 +23,14 @@ import { boardName } from "./sensors";
 const HOLD_MS = 5000;
 /** GPU sensors are read only while the GPU tile is on screen and the card is awake: judged after this many such reads. */
 const GPU_READS = 5;
-const GPU_FIELDS: [string, (s: Metrics["gpus"][number]["sensors"]) => unknown][] = [
-  ["temp", (s) => s.tempC],
-  ["power", (s) => s.powerW],
-  ["coreClock", (s) => s.coreMhz],
-  ["memClock", (s) => s.memMhz],
-  ["fan", (s) => s.fanPct ?? s.fanRpm],
+const GPU_FIELDS: [string, (s: Metrics["gpus"][number]["sensors"]) => unknown, Key][] = [
+  ["temp", (s) => s.tempC, "capGpuSensor"],
+  ["power", (s) => s.powerW, "capGpuSensor"],
+  ["coreClock", (s) => s.coreMhz, "capGpuSensor"],
+  ["memClock", (s) => s.memMhz, "capGpuSensor"],
+  ["fan", (s) => s.fanPct ?? s.fanRpm, "capGpuSensor"],
+  // why the card runs below full clock: only NVIDIA's driver says ([] when nothing limits it)
+  ["limit", (s) => s.limitReasons, "capGpuLimit"],
 ];
 
 /**
@@ -34,6 +46,8 @@ class Caps {
   private lastSeen: Record<string, number> = {};
   private gpuReads = 0;
   private gpuSeen = new Set<string>();
+  /** Values only the open popup measures, seen at least once (`once`). */
+  private everSeen = new Set<string>();
 
   /** `gpuMeasured`: the GPU tile is on screen, so the backend reads the card's sensors. */
   observe(m: Metrics, gpuMeasured: boolean) {
@@ -44,8 +58,15 @@ class Caps {
       if (has) this.lastSeen[cap] = now;
       else if (now - (this.lastSeen[cap] ?? this.firstSample) >= HOLD_MS) next[cap] = why;
     };
+    // Measured only while the popup is open (a hidden sample has none): available once seen, missing while never.
+    const once = (cap: string, has: boolean, why: Key) => {
+      if (has) this.everSeen.add(cap);
+      else if (!this.everSeen.has(cap) && now - this.firstSample >= HOLD_MS) next[cap] = why;
+    };
     live("cpu.temp", m.cpuTempC != null, "capCpuTemp");
     live("cpu.power", m.cpuPowerW != null, "capCpuPower");
+    // Windows' processor performance limit counters (pdh.rs `cpu_limit`)
+    once("cpu.limit", m.cpuLimit != null, "capNotReported");
     live("memory.swap", m.swapTotal > 0, "capNoPagefile");
     // The per-disk counters: tabs and the per-disk list need them (the totals come from elsewhere).
     live("disk.perDisk", (m.physDisks?.length ?? 0) > 0, "capNotReported");
@@ -53,6 +74,8 @@ class Caps {
     if (m.diskHealth) {
       live("disk.temp", m.diskHealth.some((h) => h.tempC != null), "capDriveTemp");
       live("disk.health", m.diskHealth.length > 0, "capDriveHealth");
+      // NVMe drives count their heat slowdowns (diskhealth.rs); none of them does: the line can never appear
+      live("disk.throttle", m.diskHealth.some((h) => h.nvme?.tmt1Count != null), "capDriveThrottle");
     }
 
     // Sensors are probed only on a card in use (a sleeping laptop GPU must not be woken), and a value any card has
@@ -63,7 +86,7 @@ class Caps {
       for (const g of probed) for (const [id, get] of GPU_FIELDS) if (get(g.sensors) != null) this.gpuSeen.add(id);
     }
     if (this.gpuReads >= GPU_READS) {
-      for (const [id] of GPU_FIELDS) if (!this.gpuSeen.has(id)) next[`gpu.${id}`] = "capGpuSensor";
+      for (const [id, , why] of GPU_FIELDS) if (!this.gpuSeen.has(id)) next[`gpu.${id}`] = why;
     }
 
     const hw = store.hw;
@@ -112,6 +135,22 @@ class Caps {
     const shown = this.charts(tile, has);
     const base = !shown.length || shown.some((id) => stored.includes(id)) ? stored : shown;
     settings.setCharts(tile, change(base));
+  }
+
+  /**
+   * How a row's chip in Settings > Modules > Customize looks (tiledetail.ts `rowChip`): on, off, can't be measured,
+   * or on but left out of the card because the header badge (or another row that is on) shows the same value.
+   */
+  rowChip(tile: TileId, row: string): RowChip {
+    // the GPU tile judges the card it shows (its tab) with the same rules (gpus.ts)
+    const gpu = tile === "gpu" ? shownGpu(store.data?.gpus ?? [], store.gpuTab) : undefined;
+    const badge = this.badge(tile);
+    return rowChip(tile, row, {
+      why: (o) => this.why(tile, o),
+      shown: (r) => settings.shown(tile, r),
+      badge: gpu ? gpuBadgeShows(badge, gpu.sensors) : badge,
+      saysMore: (r) => !!gpu && r === "power" && gpuPowerSaysMore(gpu.sensors),
+    });
   }
 
   /** Is this chart on the tile (for the Customize chips)? */

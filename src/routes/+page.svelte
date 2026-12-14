@@ -53,7 +53,7 @@
   import BatteryHistory from "#lib/BatteryHistory.svelte";
   import UpdateView from "#lib/UpdateView.svelte";
   import { update } from "#lib/update.svelte.ts";
-  import { DETAIL } from "#lib/tiledetail.ts";
+  import { DETAIL, coveredBy, type RowChip } from "#lib/tiledetail.ts";
   import TileMenu from "#lib/TileMenu.svelte";
   import { tileCopyText, type TileAction } from "#lib/tilemenu.ts";
   import { parsePort, setupStep, setupErrorKey, statusLine } from "#lib/sensors.ts";
@@ -699,6 +699,20 @@
   let pingInput = $state("");
   /** Module whose "Customize" panel is open in Settings (one at a time). */
   let openDetail = $state<TileId | null>(null);
+  /** The tooltip of a row's chip in Customize: why it can't be measured, why the card leaves it out although it is on
+   *  (the header badge or another row shows it, tiledetail.ts `rowChip`), or when a row that comes and goes shows. */
+  function rowChipTip(tile: TileId, row: string, state: RowChip): string {
+    const why = caps.why(tile, row);
+    if (why) return tr(why);
+    if (state === "badge") return tr("rowInBadgeTip");
+    if (state === "covered") {
+      const by = coveredBy(tile, row);
+      const key = DETAIL[tile]?.rows.find(([r]) => r === by)?.[1];
+      return tr("rowCoveredTip").replace("{n}", key ? tr(key) : "");
+    }
+    const hint = DETAIL[tile]?.rowTips?.[row];
+    return hint ? tr(hint) : "";
+  }
   function addTarget() {
     const t = pingInput.trim().toLowerCase();
     if (!t || !/^[a-z0-9.-]+$/.test(t) || settings.pingTargets.includes(t) || settings.pingTargets.length >= 6) return;
@@ -1312,6 +1326,7 @@
           {#if openDetail === tile.id && DETAIL[tile.id] && modTab === "advanced"}
             {@const def = DETAIL[tile.id]}
             {@const lost = caps.gone(tile.id, tr)}
+            {@const rowStates = def.rows.map(([id]) => caps.rowChip(tile.id, id))}
             <div class="detail">
               <!-- The tile as it looks with the current choices, live, so nobody has to go back to the main view. -->
               <div class="dprev">
@@ -1330,17 +1345,31 @@
               <div class="chips">
                 {#each def.rows as [id, key] (id)}
                   {@const why = caps.why(tile.id, id)}
+                  {@const state = caps.rowChip(tile.id, id)}
+                  <!-- "elsewhere": on, but the card leaves it out because the badge (or another row) shows it -->
                   <button
                     class="chip"
                     class:on={!why && settings.shown(tile.id, id)}
                     class:off={why}
+                    class:elsewhere={state === "badge" || state === "covered"}
                     aria-pressed={!why && settings.shown(tile.id, id)}
                     aria-disabled={!!why}
-                    use:tip={why ? tr(why) : ""}
-                    onclick={() => !why && settings.toggleRow(tile.id, id)}>{tr(key)}</button
+                    use:tip={rowChipTip(tile.id, id, state)}
+                    onclick={() => !why && settings.toggleRow(tile.id, id)}
+                    >{#if state === "badge"}<i class="where pill" aria-hidden="true"></i>{:else if state === "covered"}<i
+                        class="where list"
+                        aria-hidden="true"
+                      ></i>{/if}{tr(key)}</button
                   >
                 {/each}
               </div>
+              <!-- what the two marks mean, while a chip has one (the tooltips say more) -->
+              {#if rowStates.includes("badge")}
+                <p class="chipnote"><i class="where pill" aria-hidden="true"></i>{tr("rowInBadgeNote")}</p>
+              {/if}
+              {#if rowStates.includes("covered")}
+                <p class="chipnote"><i class="where list" aria-hidden="true"></i>{tr("rowCoveredNote")}</p>
+              {/if}
               {#if def.badges}
                 <span class="dl">{tr("detailBadge")}</span>
                 <div class="chips" role="radiogroup" aria-label={tr("detailBadge")}>
@@ -2183,6 +2212,41 @@
     color: var(--net-text);
     font-weight: 600;
     box-shadow: var(--inset-sm);
+  }
+  /* on, but the card leaves it out for now: the header badge (or another row) already shows the value. Pressed like
+     an "on" chip, but faded, with a small mark of where the value is (a badge pill / a list); the tooltip explains. */
+  .chip.on.elsewhere {
+    color: color-mix(in srgb, var(--net-text) 55%, var(--muted));
+    font-weight: 500;
+    outline: 1px dashed color-mix(in srgb, var(--net-text) 45%, transparent);
+    outline-offset: -1px;
+  }
+  .chipnote {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--muted);
+  }
+  .where {
+    display: inline-block;
+    vertical-align: -1px;
+    margin-right: 5px;
+    box-sizing: border-box;
+  }
+  /* a tiny header badge */
+  .where.pill {
+    width: 11px;
+    height: 7px;
+    border-radius: 4px;
+    border: 1.5px solid currentColor;
+  }
+  /* a tiny list (the row that shows it) */
+  .where.list {
+    width: 9px;
+    height: 7px;
+    border-top: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    background: linear-gradient(currentColor, currentColor) center / 100% 1.5px no-repeat;
   }
   /* can't be measured on this PC: flat and faded, the tooltip / the note below say why */
   .chip.off {

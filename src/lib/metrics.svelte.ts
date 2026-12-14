@@ -5,6 +5,8 @@ import { settings } from "./settings.svelte";
 export type { PhysDisk } from "./disks";
 import type { PhysDisk } from "./disks";
 import { npuMem } from "./gpus";
+import { cpuLimited, gpuLimited, hold, type CpuLimit, type Held, type TmtFields } from "./limits";
+export type { CpuLimit } from "./limits";
 export type { SensorReport } from "./sensors";
 import type { SensorReport } from "./sensors";
 
@@ -44,6 +46,8 @@ export interface GpuSensors {
   fanPct: number | null;
   powerW: number | null;
   powerLimitW: number | null;
+  /** Why the card runs below full clock (NVIDIA only, limits.ts `GPU_REASONS`); [] = nothing; null = not known. */
+  limitReasons?: string[] | null;
 }
 
 export interface Gpu {
@@ -144,7 +148,8 @@ interface PingSnapshot {
   targets: { target: string; ip: string | null; hist: (number | null)[] }[];
 }
 
-export interface NvmeHealth {
+/** The thermal-management totals (limits.ts `TmtFields`) come with it. */
+export interface NvmeHealth extends TmtFields {
   criticalWarning: number;
   sparePct: number;
   spareThresholdPct: number;
@@ -165,6 +170,8 @@ export interface DiskHealth {
   nvme: NvmeHealth | null;
   /** "good" | "warn" | "bad" | "" (only the temperature is known) */
   status: string;
+  /** Slowing down because of heat since the previous read: "heavy" | "light" | "none"; null = not known (yet). */
+  throttle?: string | null;
 }
 
 export interface FpsReading {
@@ -193,6 +200,8 @@ export interface Metrics {
   /** Where the value comes from: "acpi" / "meter" (Windows), "afterburner" / "hwinfo" / "lhm" (a running monitoring tool) or "" when there is none. */
   cpuTempSrc?: string;
   cpuPowerSrc?: string;
+  /** How far Windows lets the CPU run and why not further (limits.ts); null where Windows has no such counters. */
+  cpuLimit?: CpuLimit | null;
   memTotal: number;
   memUsed: number;
   memAvailable: number;
@@ -313,11 +322,38 @@ class Store {
   /** Latency history per target (null = timeout); the backend keeps up to 300 samples (5 min). */
   ping = $state<Record<string, { ip: string | null; hist: (number | null)[] }>>({});
   pingStatus = $state<PingStatus | null>(null);
+  /** The GPU tile's selected tab (a card's LUID; null or a card that is gone: the primary one, gpus.ts `shownGpu`).
+   *  Here rather than in the tile so Settings > Modules > Customize judges the card the tile shows. */
+  gpuTab = $state<string | null>(null);
   /** A history request is on its way: live samples only update the numbers until it is merged. */
   private loading = 0;
+  /**
+   * The CPU's and each GPU's (by LUID) limit as the tiles show it: the current one, kept a few seconds after it ends
+   * so a limit that comes and goes doesn't make the line flicker (limits.ts `hold`).
+   */
+  limits = $state.raw<{ cpu: Held<CpuLimit> | null; gpus: Record<string, Held<string[]>> }>({ cpu: null, gpus: {} });
+
+  private holdLimits(m: Metrics) {
+    const now = m.tsMs ?? Date.now();
+    const gpus: Record<string, Held<string[]>> = {};
+    for (const g of m.gpus) {
+      const h = hold(this.limits.gpus[g.luid] ?? null, gpuLimited(g.sensors.limitReasons), now);
+      if (h) gpus[g.luid] = h;
+    }
+    const cpu = hold(this.limits.cpu, cpuLimited(m.cpuLimit), now);
+    const same = (a: Held<unknown> | null | undefined, b: Held<unknown> | null | undefined) => a === b;
+    const prevIds = Object.keys(this.limits.gpus);
+    const unchanged =
+      same(cpu, this.limits.cpu) &&
+      prevIds.length === Object.keys(gpus).length &&
+      prevIds.every((id) => same(gpus[id], this.limits.gpus[id]));
+    // Nothing limited before or now (the usual case): no new object, nothing on screen recomputes.
+    if (!unchanged) this.limits = { cpu, gpus };
+  }
 
   private apply(m: Metrics) {
     this.data = m;
+    this.holdLimits(m);
     // The backend has this sample too; the history about to be merged would otherwise end up out of order.
     if (this.loading) return;
     const cap = settings.historySecs;

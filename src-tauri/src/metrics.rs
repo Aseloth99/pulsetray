@@ -2,7 +2,7 @@ use crate::battery::{self, BatteryDetail};
 use crate::diskhealth::{self, DiskHealth};
 use crate::gpusensors::{self, GpuSensors};
 use crate::hardware::{self, GpuStatic, NpuStatic};
-use crate::pdh::{Pdh, PhysDisk};
+use crate::pdh::{CpuLimit, Pdh, PhysDisk};
 use crate::procs::ProcTable;
 use crate::usage::{Counters, UsageStore};
 use crate::wifi::{self, WifiInfo};
@@ -124,6 +124,9 @@ pub struct Metrics {
     /// monitoring tool that is running), "lhm" (sensor support, lhm.rs), "" = none.
     pub cpu_temp_src: &'static str,
     pub cpu_power_src: &'static str,
+    /// How far Windows lets the CPU run and why not further (pdh.rs `CpuLimit`; its `reasons` are empty while nothing
+    /// limits it); `None` where Windows has no such counters.
+    pub cpu_limit: Option<CpuLimit>,
     // Memory
     pub mem_total: u64,
     pub mem_used: u64,
@@ -209,6 +212,8 @@ struct Cache {
     disks: Vec<DiskInfo>,
     disk_health: Vec<DiskHealth>,
     disk_health_read: bool,
+    /// When `disk_health` was read: the next read tells from it whether a drive slows down because of heat now.
+    disk_health_at: Option<Instant>,
     disk_read: f64,
     disk_write: f64,
     disk_active: f32,
@@ -224,6 +229,7 @@ struct Cache {
     cpu_power: Option<f32>,
     cpu_temp_src: &'static str,
     cpu_power_src: &'static str,
+    cpu_limit: Option<CpuLimit>,
     gpus: Vec<GpuNow>,
     npus: Vec<NpuNow>,
     /// The last answer of LibreHardwareMonitor (copied every tick, see lhm.rs).
@@ -304,6 +310,23 @@ fn due(at: &mut Option<Instant>, every: Duration) -> bool {
     }
     *at = Some(now);
     true
+}
+
+/// Two drive health reads further apart than this are not compared: a drive's thermal-management time that grew
+/// between them may have grown long ago, not "now". Reads are 30 s apart on screen and 60 s in the background (with
+/// the alerts on), so those are compared; a popup opened again after a longer pause starts over instead of showing a
+/// slowdown from minutes ago.
+const HEALTH_COMPARE_MAX: Duration = Duration::from_secs(75);
+
+/// Reads every drive's health, and tells from the previous read (when it is recent) which drives slowed themselves
+/// down because of heat in between (diskhealth.rs `mark_throttling`).
+fn refresh_health(c: &mut Cache) {
+    let mut fresh = diskhealth::read_all();
+    let recent = c.disk_health_at.is_some_and(|t| t.elapsed() <= HEALTH_COMPARE_MAX);
+    diskhealth::mark_throttling(&mut fresh, recent.then_some(c.disk_health.as_slice()));
+    c.disk_health = fresh;
+    c.disk_health_read = true;
+    c.disk_health_at = Some(Instant::now());
 }
 
 /// Disk I/O counted over a span this long is not shown as a rate. The app refreshes the counters only while the
@@ -455,6 +478,7 @@ pub fn fill_drive_temps(health: &mut Vec<DiskHealth>, drives: &[(u32, String)], 
                     crit_c: round(r.crit_c),
                     nvme: None,
                     status: String::new(),
+                    throttle: None,
                 });
                 added = true;
             }
@@ -671,6 +695,7 @@ impl Sampler {
             cpu_power_w: c.cpu_power,
             cpu_temp_src: c.cpu_temp_src,
             cpu_power_src: c.cpu_power_src,
+            cpu_limit: c.cpu_limit.clone(),
             mem_total: self.sys.total_memory(),
             mem_used: self.sys.used_memory(),
             mem_available: self.sys.available_memory(),
@@ -777,6 +802,8 @@ impl Sampler {
                 c.cpu_freq = mhz;
             }
             c.core_mhz = if visible { p.core_mhz() } else { Vec::new() };
+            // Only the open popup (and the command line, which samples as visible) shows it.
+            c.cpu_limit = if visible { p.cpu_limit() } else { None };
         }
         let (win_temp, win_power) = match &self.pdh {
             Some(p) => (self.cpu_temp_filter.filter(p.cpu_temp_c()), p.cpu_power_w()),
@@ -940,8 +967,7 @@ impl Sampler {
                 c.perf = perf_info();
             }
             if tick % 30 == 3 || !c.disk_health_read {
-                c.disk_health = diskhealth::read_all();
-                c.disk_health_read = true;
+                refresh_health(c);
             }
         }
         if !visible {
@@ -951,8 +977,7 @@ impl Sampler {
         // on its first call, then every 30 s by the clock).
         let health = if every { due(&mut self.cli_health_at, CLI_HEALTH_EVERY) } else { tick % 30 == 3 || !c.disk_health_read };
         if health {
-            c.disk_health = diskhealth::read_all();
-            c.disk_health_read = true;
+            refresh_health(c);
         }
         if f.wifi && (tick % 2 == 0 || every) {
             c.wifi = wifi::read();
@@ -1493,7 +1518,7 @@ mod unit {
     }
 
     fn health(index: u32, temp_c: Option<i16>) -> DiskHealth {
-        DiskHealth { index, temp_c, warn_c: None, crit_c: None, nvme: None, status: if temp_c.is_some() { "good".into() } else { String::new() } }
+        DiskHealth { index, temp_c, warn_c: None, crit_c: None, nvme: None, status: if temp_c.is_some() { "good".into() } else { String::new() }, throttle: None }
     }
 
     fn lhm_drive(name: &str, temp_c: f32, warn: Option<f32>, crit: Option<f32>) -> crate::lhm::DriveReading {

@@ -7,6 +7,7 @@
   import { settings } from "../settings.svelte";
   import { tip } from "../tipstate.svelte";
   import { boardName } from "../sensors";
+  import { inBadge } from "../tiledetail";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
   const hw = $derived(store.hw);
@@ -21,7 +22,7 @@
       {#if hw?.os && show("os")}<Kv label={tr("os")} value={hw.os} />{/if}
       {#if hw?.osBuild && show("build")}<Kv label={tr("buildNo")} value={hw.osBuild} />{/if}
       {#if board && show("board")}<Kv label={tr("board")} value={board} wrap />{/if}
-      {#if show("uptime") && settings.badgeOf("system") === "none"}<Kv label={tr("uptimeFull")} value={dur(m.uptimeSecs)} />{/if}
+      {#if show("uptime") && !inBadge("system", settings.badgeOf("system"), "uptime")}<Kv label={tr("uptimeFull")} value={dur(m.uptimeSecs)} />{/if}
       {#if show("procs")}<Kv label={tr("procCount")} value={String(m.processCount)} />{/if}
       {#if show("threads")}<Kv label={tr("threadCount")} value={String(m.threadCount)} />{/if}
       {#if show("handles")}<Kv label={tr("handles")} value={String(m.handleCount)} />{/if}

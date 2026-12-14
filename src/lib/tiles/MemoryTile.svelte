@@ -10,6 +10,7 @@
   import { store, type Metrics } from "../metrics.svelte";
   import { settings } from "../settings.svelte";
   import { caps } from "../caps.svelte";
+  import { inBadge } from "../tiledetail";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
   const hw = $derived(store.hw);
@@ -108,7 +109,7 @@
       show("used") && [tr("used"), bytes(m.memUsed)],
       show("available") && [tr("available"), bytes(m.memAvailable)],
       show("cached") && m.memCached && [tr("cachedMem"), bytes(m.memCached)],
-      show("commit") && m.commitLimit && badgeKind !== "commit" && [tr("commit"), `${bytes(m.commitUsed)} / ${bytes(m.commitLimit)}`, tr("commitTip")],
+      show("commit") && m.commitLimit && !inBadge("memory", shown, "commit") && [tr("commit"), `${bytes(m.commitUsed)} / ${bytes(m.commitLimit)}`, tr("commitTip")],
       show("type") && type && [tr("memType"), type],
       show("modules") && layout && [tr("memModules"), layout],
       show("maker") && maker && [tr("maker"), maker],

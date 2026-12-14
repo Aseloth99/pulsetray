@@ -10,6 +10,17 @@ export interface DetailDef {
   charts?: [string, Key][];
   /** More one-of choices (the first option is the default), e.g. the app list's opening tab. */
   picks?: PickDef[];
+  /**
+   * Header badge -> the row that says the same thing. While the badge shows it the tile leaves that row out (the
+   * value is right above it), and the row's chip in Customize says so: otherwise switching the badge to something
+   * else would make a row turn up "out of nowhere". The one list the tiles and the chips both go by (`inBadge`).
+   */
+  badgeRows?: Record<string, string>;
+  /** Row -> another row that already shows its value (the drives' temperatures are in the health list): while that
+   *  one is on, this one is left out, and its chip says so (`coveredBy`). */
+  coveredBy?: Record<string, string>;
+  /** Rows that appear only now and then (while something limits the CPU): their chip's tooltip says when. */
+  rowTips?: Record<string, Key>;
 }
 
 export interface PickDef {
@@ -27,6 +38,7 @@ export const DETAIL: Record<string, DetailDef> = {
       ["cache", "cache"],
       ["temp", "temperature"],
       ["power", "cpuPower"],
+      ["limit", "limitRow"],
       ["perCore", "perCore"],
     ],
     badges: [
@@ -36,6 +48,9 @@ export const DETAIL: Record<string, DetailDef> = {
       ["power", "cpuPower"],
       ["none", "none"],
     ],
+    // the clock row also names the base clock, so it stays under a clock badge
+    badgeRows: { temp: "temp", power: "power" },
+    rowTips: { limit: "limitRowCpuTip" },
     charts: [
       ["usage", "usage"],
       ["temp", "temperature"],
@@ -62,6 +77,7 @@ export const DETAIL: Record<string, DetailDef> = {
       ["swap", "swap"],
       ["none", "none"],
     ],
+    badgeRows: { commit: "commit" },
     charts: [
       ["ram", "ram"],
       ["swap", "swap"],
@@ -77,6 +93,7 @@ export const DETAIL: Record<string, DetailDef> = {
       ["coreClock", "coreClock"],
       ["memClock", "memClock"],
       ["fan", "fan"],
+      ["limit", "limitRow"],
       ["vram", "vram"],
       ["shared", "sharedMem"],
     ],
@@ -87,6 +104,9 @@ export const DETAIL: Record<string, DetailDef> = {
       ["vram", "vram"],
       ["none", "none"],
     ],
+    // (a power row that also names the card's limit, "120 / 200 W", says more than the badge and stays: `inBadge`)
+    badgeRows: { usage: "usage", temp: "temp", power: "power" },
+    rowTips: { limit: "limitRowGpuTip" },
     charts: [
       ["usage", "usage"],
       ["temp", "temperature"],
@@ -107,6 +127,7 @@ export const DETAIL: Record<string, DetailDef> = {
       ["memory", "npuMemory"],
       ["none", "none"],
     ],
+    badgeRows: { usage: "usage" },
     charts: [
       ["usage", "usage"],
       ["memory", "npuMemory"],
@@ -127,6 +148,7 @@ export const DETAIL: Record<string, DetailDef> = {
       ["link", "linkSpeed"],
       ["none", "none"],
     ],
+    badgeRows: { link: "linkSpeed" },
     charts: [
       ["down", "download"],
       ["up", "upload"],
@@ -145,12 +167,17 @@ export const DETAIL: Record<string, DetailDef> = {
       ["perDisk", "perDisk"],
       ["models", "diskModels"],
       ["health", "diskHealth"],
+      ["throttle", "diskThrottle"],
     ],
     badges: [
       ["active", "active"],
       ["temp", "driveTemp"],
       ["none", "none"],
     ],
+    badgeRows: { active: "active", temp: "temp" },
+    // the health list names every drive's temperature and whether it slows down because of heat
+    coveredBy: { temp: "health", throttle: "health" },
+    rowTips: { throttle: "throttleRowTip" },
     charts: [
       ["active", "active"],
       ["read", "read"],
@@ -249,8 +276,58 @@ export const DETAIL: Record<string, DetailDef> = {
       ["uptime", "uptimeFull"],
       ["none", "none"],
     ],
+    badgeRows: { uptime: "uptime" },
   },
 };
+
+/** The row a header badge makes redundant (`DetailDef.badgeRows`), if any. `badge` is what the badge really shows
+ *  (a tile whose chosen value can't be read shows another one instead). */
+export function badgeRow(tile: string, badge: string): string | undefined {
+  return DETAIL[tile]?.badgeRows?.[badge];
+}
+
+/**
+ * Is `row` left out of the tile because the badge shows the same value? `saysMore`: the row adds something the
+ * badge doesn't (the GPU's power row with the card's limit, "120 / 200 W") and stays.
+ */
+export function inBadge(tile: string, badge: string, row: string, saysMore = false): boolean {
+  return !saysMore && badgeRow(tile, badge) === row;
+}
+
+/** The row that already shows `row`'s value (`DetailDef.coveredBy`), if any. */
+export function coveredBy(tile: string, row: string): string | undefined {
+  return DETAIL[tile]?.coveredBy?.[row];
+}
+
+/**
+ * How a row's chip looks in Settings > Modules > Customize:
+ * * "missing": this PC can't measure it (greyed out, the tooltip says why);
+ * * "off": turned off;
+ * * "badge": on, but the card leaves it out because the header badge shows the same value;
+ * * "covered": on, but the card leaves it out because another row that is on shows it;
+ * * "on": on the card (when there is something to show).
+ */
+export type RowChip = "missing" | "off" | "badge" | "covered" | "on";
+
+export interface RowChipCtx {
+  /** Why an option can't be shown on this PC (`caps.why`), falsy when it can. */
+  why: (option: string) => unknown;
+  /** Is the row switched on (`settings.shown`)? */
+  shown: (row: string) => boolean;
+  /** What the header badge really shows. */
+  badge: string;
+  /** The row says more than the badge (see `inBadge`). */
+  saysMore?: (row: string) => boolean;
+}
+
+export function rowChip(tile: string, row: string, c: RowChipCtx): RowChip {
+  if (c.why(row)) return "missing";
+  if (!c.shown(row)) return "off";
+  if (inBadge(tile, c.badge, row, c.saysMore?.(row) ?? false)) return "badge";
+  const by = coveredBy(tile, row);
+  if (by && c.shown(by) && !c.why(by)) return "covered";
+  return "on";
+}
 
 /** A header badge / chart that can be switched from the tile itself (see `Caps.quick`). */
 export interface QuickPick {

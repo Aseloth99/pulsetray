@@ -12,6 +12,7 @@
   import { settings } from "../settings.svelte";
   import { tip } from "../tipstate.svelte";
   import { bootSinceLine } from "../boot";
+  import { inBadge } from "../tiledetail";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
 
@@ -56,7 +57,9 @@
     up: { series: "net.up", fmt: rate, bytes: true, floor: 1024, label: tr("upload"), color: "var(--disk)" },
     total: { series: "net.total", fmt: rate, bytes: true, floor: 1024, label: tr("netTotalRate"), color: "var(--net)" },
   }));
-  const kvShown = $derived(info != null && (show("adapter") || show("ip") || (show("linkSpeed") && !!info.speed && badgeKind !== "link")));
+  /** The link speed is in the badge already when it shows the link (tiledetail.ts `badgeRows`). */
+  const linkRow = $derived(show("linkSpeed") && !!info?.speed && !inBadge("network", badgeKind, "linkSpeed"));
+  const kvShown = $derived(info != null && (show("adapter") || show("ip") || linkRow));
 </script>
 
 <Tile
@@ -87,7 +90,7 @@
       <div class="kv" use:twoCols>
         {#if show("adapter")}<Kv label={tr("adapter")} value={info.label} />{/if}
         {#if show("ip")}<Kv label={tr("ip")} value={info.ip} />{/if}
-        {#if info.speed && show("linkSpeed") && badgeKind !== "link"}<Kv label={tr("linkSpeed")} value={info.speed} />{/if}
+        {#if linkRow}<Kv label={tr("linkSpeed")} value={info.speed} />{/if}
       </div>
     {/if}
     {#if show("totals")}

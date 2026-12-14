@@ -57,9 +57,10 @@ changed.",
                     format!("{PROGRAM} --cli snapshot"),
                     format!("{PROGRAM} --cli snapshot --interval 1 --top 10 --result C:\\Temp\\pc.json"),
                 ],
-                result: "Fields: time, interval_s, cpu, memory, gpus, npus, disks {read_bytes_per_s, write_bytes_per_s, \
-active_percent, volumes, drives (with temperature_c)}, network {down_bytes_per_s, up_bytes_per_s, adapter, wifi}, \
-battery, system, top_processes {cpu, ram, disk, gpu, npu}. Unknown values are null.",
+                result: "Fields: time, interval_s, cpu (with limit {percent, flags, reasons}), memory, gpus (with \
+limit_reasons), npus, disks {read_bytes_per_s, write_bytes_per_s, active_percent, volumes, drives (with \
+temperature_c, thermal_throttle)}, network {down_bytes_per_s, up_bytes_per_s, adapter, wifi}, battery, system, \
+top_processes {cpu, ram, disk, gpu, npu}. Unknown values are null.",
                 ..Command::new(
                     "snapshot",
                     "Everything PulseTray measures, right now: CPU, GPUs, NPUs, memory, disks with drive temperatures, \
@@ -119,6 +120,20 @@ lists them.",
 of them runs; temperature_source and power_source say which (acpi is a Windows thermal zone, not always the CPU's own \
 sensor). PulseTray's optional Sensor Support (LibreHardwareMonitor) is not used here and never started, so a value \
 only it can read is null.",
+            "Limits: cpu.limit is Windows' processor power management: percent is the share of full performance the \
+CPU may use (100 = not limited), flags the raw Performance Limit Flags, reasons names them while percent is below 100: \
+thermal, power (held within the hardware's power limits), dependency (tied to another device's voltage or clock), \
+other (a bit without a known meaning), policy (no flag: the power plan's maximum processor state or battery saver). \
+Microsoft does not document the flag bits for this counter; the names follow its processor power management's limit \
+reasons. gpus[].limit_reasons (NVIDIA cards, from the driver; null elsewhere) lists why the card runs below full \
+clock: power (at its power limit), thermal, hwThermal, hwSlowdown, powerBrake; [] = nothing limits it.",
+            "A drive's thermal_throttle (NVMe) says whether it slowed itself down because of heat since PulseTray's \
+previous health read: heavy, light or none. It needs two reads to compare: drive health is read at most every 30 s \
+and two reads more than 75 s apart are not compared, so a snapshot, the first 30 s of a watch and a watch slower \
+than one sample per 75 s give null. nvme has the lifetime totals: \
+warning_temperature_minutes, critical_temperature_minutes, thermal_throttle_light_count / _heavy_count and \
+thermal_throttle_light_s / _heavy_s (each null where the drive doesn't report it: a shorter log, all ones, or a \
+time of 65535 with no transitions, a placeholder).",
             "null means unknown, or not reported by this PC.",
             "Nothing is changed or sent: the command line only reads, writes no settings, shows no window, tray icon or \
 notification, and works next to a running PulseTray without contacting it.",
@@ -406,6 +421,9 @@ fn cpu_json(m: &Metrics) -> Value {
         "temperature_source": text(m.cpu_temp_src),
         "power_w": opt1(m.cpu_power_w),
         "power_source": text(m.cpu_power_src),
+        "limit": m.cpu_limit.as_ref().map_or(Value::Null, |l| {
+            json!({ "percent": r1(l.pct as f64), "flags": l.flags, "reasons": l.reasons })
+        }),
     })
 }
 
@@ -439,6 +457,7 @@ fn gpu_json(g: &crate::metrics::GpuNow) -> Value {
         "fan_percent": s.fan_pct,
         "power_w": opt1(s.power_w),
         "power_limit_w": opt1(s.power_limit_w),
+        "limit_reasons": s.limit_reasons,
     })
 }
 
@@ -500,6 +519,12 @@ fn disks_json(m: &Metrics, hw: Option<&Hardware>) -> Value {
                     "media_errors": n.media_errors,
                     "read_bytes": uint(n.read_bytes),
                     "written_bytes": uint(n.written_bytes),
+                    "warning_temperature_minutes": n.warn_temp_minutes,
+                    "critical_temperature_minutes": n.crit_temp_minutes,
+                    "thermal_throttle_light_count": n.tmt1_count,
+                    "thermal_throttle_heavy_count": n.tmt2_count,
+                    "thermal_throttle_light_s": n.tmt1_secs,
+                    "thermal_throttle_heavy_s": n.tmt2_secs,
                 })
             });
             json!({
@@ -516,6 +541,7 @@ fn disks_json(m: &Metrics, hw: Option<&Hardware>) -> Value {
                 "temperature_warning_c": health.and_then(|h| h.warn_c),
                 "temperature_critical_c": health.and_then(|h| h.crit_c),
                 "health": health.map_or(Value::Null, |h| text(&h.status)),
+                "thermal_throttle": health.and_then(|h| h.throttle),
                 "nvme": nvme,
             })
         })
@@ -826,7 +852,7 @@ mod tests {
             disks: vec![DiskInfo { name: "OS".into(), mount: "C:\\".into(), fs: "NTFS".into(), kind: "SSD".into(), total: 1000, used: 250 }],
             phys_disks: vec![PhysDisk { index: 0, letters: "C:".into(), active: 3.33, read: 4096.0, write: 0.0 }],
             disk_health: vec![
-                DiskHealth { index: 0, temp_c: Some(41), warn_c: Some(70), crit_c: Some(80), nvme: Some(NvmeHealth { used_pct: 3, power_on_hours: 1200, ..Default::default() }), status: "good".into() },
+                DiskHealth { index: 0, temp_c: Some(41), warn_c: Some(70), crit_c: Some(80), nvme: Some(NvmeHealth { used_pct: 3, power_on_hours: 1200, ..Default::default() }), status: "good".into(), throttle: None },
                 DiskHealth { index: 2, temp_c: Some(30), status: String::new(), ..Default::default() },
             ],
             gpus: vec![GpuNow { name: "Test GPU".into(), usage: 77.77, vram_total: 8 << 30, ..Default::default() }],
@@ -877,6 +903,11 @@ mod tests {
         assert_eq!(drives[0]["nvme"]["power_on_hours"], 1200);
         assert_eq!((drives[1]["index"].as_u64(), drives[1]["model"].is_null(), drives[1]["temperature_c"].as_i64()), (Some(2), true, Some(30)));
         assert_eq!(drives[1]["health"], Value::Null);
+        // limits: a CPU / card that reports none, a drive with no two reads to compare yet
+        assert_eq!(v["cpu"]["limit"], Value::Null, "no Performance Limit counters");
+        assert_eq!(v["gpus"][0]["limit_reasons"], Value::Null, "not an NVIDIA card");
+        assert_eq!(drives[0]["thermal_throttle"], Value::Null);
+        assert_eq!(drives[0]["nvme"]["thermal_throttle_heavy_s"], Value::Null, "not read: none");
         assert_eq!(v["battery"], json!({ "present": false }));
         assert_eq!(v["system"]["os"], "Windows 11 Pro");
         assert_eq!(v["system"]["boot_time"], "2026-12-13T22:13:20.000Z");
@@ -899,6 +930,41 @@ mod tests {
         assert_eq!(bare["disks"]["drives"][0]["model"], Value::Null);
         assert_eq!(bare["system"]["os"], Value::Null);
         assert_eq!(bare["top_processes"]["ram"], json!([]));
+    }
+
+    #[test]
+    fn limits_and_thermal_throttling_are_reported_additively() {
+        use crate::pdh::CpuLimit;
+        let mut m = fake();
+        m.cpu_limit = Some(CpuLimit { pct: 100.0, flags: 0, reasons: vec![] });
+        assert_eq!(cpu_json(&m)["limit"], json!({ "percent": 100.0, "flags": 0, "reasons": [] }), "known, not limited");
+        m.cpu_limit = Some(CpuLimit { pct: 84.96, flags: 1, reasons: vec!["thermal"] });
+        assert_eq!(cpu_json(&m)["limit"], json!({ "percent": 85.0, "flags": 1, "reasons": ["thermal"] }));
+        m.gpus[0].sensors.limit_reasons = Some(vec![]);
+        assert_eq!(gpu_json(&m.gpus[0])["limit_reasons"], json!([]), "an NVIDIA card that nothing limits");
+        m.gpus[0].sensors.limit_reasons = Some(vec!["power", "thermal"]);
+        assert_eq!(gpu_json(&m.gpus[0])["limit_reasons"], json!(["power", "thermal"]));
+        m.disk_health[0].throttle = Some("light");
+        if let Some(n) = m.disk_health[0].nvme.as_mut() {
+            (n.warn_temp_minutes, n.crit_temp_minutes, n.tmt1_count, n.tmt2_count) = (Some(12), Some(1), Some(7), None);
+            (n.tmt1_secs, n.tmt2_secs) = (Some(3600), None);
+        }
+        let d = &disks_json(&m, None)["drives"][0];
+        assert_eq!(d["thermal_throttle"], "light");
+        let n = &d["nvme"];
+        assert_eq!((n["warning_temperature_minutes"].as_u64(), n["critical_temperature_minutes"].as_u64()), (Some(12), Some(1)));
+        assert_eq!(n["thermal_throttle_light_count"], 7);
+        assert_eq!(n["thermal_throttle_heavy_count"], Value::Null, "all ones in the log: not reported");
+        assert_eq!(n["thermal_throttle_light_s"], 3600);
+        assert_eq!(n["thermal_throttle_heavy_s"], Value::Null, "a placeholder the drive put there is not reported");
+        // the keys that were there before are all still there
+        let cpu = cpu_json(&m);
+        for k in ["name", "usage_percent", "frequency_mhz", "temperature_c", "power_w", "power_source"] {
+            assert!(cpu.get(k).is_some(), "cpu.{k}");
+        }
+        for k in ["wear_percent", "media_errors", "written_bytes"] {
+            assert!(n.get(k).is_some(), "nvme.{k}");
+        }
     }
 
     #[test]
@@ -1008,6 +1074,22 @@ mod tests {
         assert!(!ram.is_empty() && ram.len() <= 3);
         assert!(r["system"]["processes"].as_u64().unwrap() > 0);
         assert!(t0.elapsed() < Duration::from_secs(15), "{:?}", t0.elapsed());
+    }
+
+    #[test]
+    #[ignore = "reads this machine: run with --ignored --nocapture"]
+    fn live_limits_in_a_snapshot() {
+        let (code, raw, lines) = run(&["snapshot", "--interval", "0.5", "--top", "0"]);
+        assert_eq!(code, 0, "{raw:?}");
+        let r = &lines[0];
+        println!("cpu.limit = {}", r["cpu"]["limit"]);
+        for g in r["gpus"].as_array().unwrap() {
+            println!("gpu {} limit_reasons = {}", g["name"], g["limit_reasons"]);
+        }
+        for d in r["disks"]["drives"].as_array().unwrap() {
+            println!("drive {} thermal_throttle = {} nvme = {}", d["index"], d["thermal_throttle"], d["nvme"]);
+        }
+        assert!(r["cpu"]["limit"]["percent"].is_number(), "this PC has the Performance Limit counters");
     }
 
     #[test]

@@ -12,6 +12,7 @@
   import { caps } from "../caps.svelte";
   import { tip } from "../tipstate.svelte";
   import { gpuLabels } from "../gpus";
+  import { inBadge } from "../tiledetail";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
 
@@ -33,6 +34,8 @@
     return pc(n.usage);
   }
 
+  /** What the badge really shows (memory without a known size gives way to the load): that row is left out. */
+  const badgeShows = (n: Npu) => (badgeKind === "none" ? "none" : badgeKind === "memory" && npuMem(n).total > 0 ? "memory" : "usage");
   /** A memory chart needs a known size. */
   const canDraw = (n: Npu) => (id: string) => (id === "memory" ? npuMem(n).total > 0 : true);
   const chartDefs = (n: Npu): Record<string, ChartDef> => ({
@@ -70,7 +73,7 @@
       <div class="split">
         <div class="vis" use:tip={tr("npuTip")}><Donut value={npu.usage} color="var(--npu)" size={96} /></div>
         <div class="kv">
-          {#if show("usage") && !(badgeKind === "usage" || (badgeKind === "memory" && npuMem(npu).total <= 0))}
+          {#if show("usage") && !inBadge("npu", badgeShows(npu), "usage")}
             <Kv label={tr("usage")} value={pc(npu.usage)} />
           {/if}
           {#if mm.total > 0 && show("memory")}

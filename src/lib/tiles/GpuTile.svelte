@@ -8,20 +8,22 @@
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
   import { tr, pc, pcText } from "../tr";
   import { bytes, pct, pairBytes, shortName, celsius, wattsNum } from "../format";
-  import { store, primaryGpu, type Metrics, type Gpu } from "../metrics.svelte";
+  import { store, type Metrics, type Gpu } from "../metrics.svelte";
   import { settings } from "../settings.svelte";
   import { caps } from "../caps.svelte";
   import { tip } from "../tipstate.svelte";
-  import { gpuLabels } from "../gpus";
+  import { gpuBadgeShows, gpuLabels, gpuPowerSaysMore, shownGpu } from "../gpus";
   import { offerKind } from "../sensors";
   import SensorOffer from "../SensorOffer.svelte";
+  import { inBadge } from "../tiledetail";
+  import { GPU_REASONS, limitTip, limitTone, reasonLabels } from "../limits";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
   const GIB = 1024 ** 3;
 
-  // Several GPUs (iGPU + dGPU, or two identical cards): one tab each, like the top-apps tile.
-  let chosen = $state<string | null>(null);
-  const gpu = $derived(m.gpus.find((g) => g.luid === chosen) ?? primaryGpu(m.gpus));
+  // Several GPUs (iGPU + dGPU, or two identical cards): one tab each, like the top-apps tile. The selected one is in
+  // the store, so Customize judges the same card.
+  const gpu = $derived(shownGpu(m.gpus, store.gpuTab));
 
   /** Short tab names; identical cards get a number so they can be told apart. */
   const labels = $derived(gpuLabels(m.gpus));
@@ -50,31 +52,26 @@
         })
       : null,
   );
-  /** Header badge in the advanced view; the temperature (default) falls back to the load when there is no sensor. */
-  /** Which reading the badge shows for this card (the same fallbacks as `badgeOf`): its row is left out. */
-  function badgeShows(g: Gpu): string {
-    const s = g.sensors;
-    if (badgeKind === "none") return "none";
-    if (badgeKind === "power" && s.powerW != null) return "power";
-    if (badgeKind === "vram") return "vram";
-    if (badgeKind === "temp" && s.tempC != null) return "temp";
-    return "usage";
-  }
+  /** Header badge in the advanced view; the temperature (default) falls back to the load when this card has no such
+   *  sensor (gpus.ts `gpuBadgeShows`, which also tells the row it makes redundant). */
   function badgeOf(g: Gpu): { text?: string; hot: boolean } {
     const s = g.sensors;
-    if (badgeKind === "none") return { hot: false };
-    if (badgeKind === "power" && s.powerW != null) return { text: wattsNum(s.powerW), hot: false };
-    if (badgeKind === "vram") {
+    const k = gpuBadgeShows(badgeKind, s);
+    if (k === "none") return { hot: false };
+    if (k === "power") return { text: wattsNum(s.powerW as number), hot: false };
+    if (k === "vram") {
       const mm = mem(g);
       return { text: pairBytes(mm.used, mm.total), hot: false };
     }
-    if (badgeKind === "temp" && s.tempC != null) return { text: celsius(s.tempC), hot: true };
+    if (k === "temp") return { text: celsius(s.tempC as number), hot: true };
     return { text: pc(g.usage), hot: false };
   }
   /** What the advanced charts can draw; the power chart's top is the card's own limit. */
   /** A card only offers the charts it has a reading for (an iGPU without a power sensor has no power chart). */
   const canDraw = (g: Gpu) => (id: string) =>
     id === "power" ? g.sensors.powerW != null : id === "temp" ? g.sensors.tempC != null : id === "vram" ? g.vramTotal > 0 : true;
+  /** Why this card runs below full clock (NVIDIA; limits.ts, kept a moment after it ends so the line doesn't flicker). */
+  const limitOf = (g: Gpu) => store.limits.gpus[g.luid]?.value ?? null;
   const chartDefs = (g: Gpu): Record<string, ChartDef> => {
     const def = (id: string, fmt: (v: number) => string, label: string, max?: number): ChartDef => ({
       series: `gpu.${g.luid}.${id}`,
@@ -97,6 +94,8 @@
   {@const mm = mem(gpu)}
   {@const hot = s.tempC}
   {@const b = badgeOf(gpu)}
+  {@const shows = gpuBadgeShows(badgeKind, s)}
+  {@const lim = limitOf(gpu)}
   <Tile
     title={tr("gpu")}
     icon="gpu"
@@ -109,7 +108,7 @@
     {#if m.gpus.length > 1}
       <div class="seg">
         {#each m.gpus as g, i (g.luid)}
-          <button class:on={g.luid === gpu.luid} use:tip={g.name} onclick={() => (chosen = g.luid)}>
+          <button class:on={g.luid === gpu.luid} use:tip={g.name} onclick={() => (store.gpuTab = g.luid)}>
             {labels[i]}
           </button>
         {/each}
@@ -121,9 +120,9 @@
       <div class="split">
         <div class="vis"><Donut value={gpu.usage} color="var(--gpu)" size={96} /></div>
         <div class="kv">
-          {#if show("usage") && badgeShows(gpu) !== "usage"}<Kv label={tr("usage")} value={pc(gpu.usage)} />{/if}
-          {#if s.tempC != null && show("temp") && badgeShows(gpu) !== "temp"}<Kv label={tr("temperature")} value={celsius(s.tempC)} />{/if}
-          {#if s.powerW != null && show("power") && !(badgeShows(gpu) === "power" && !s.powerLimitW)}
+          {#if show("usage") && !inBadge("gpu", shows, "usage")}<Kv label={tr("usage")} value={pc(gpu.usage)} />{/if}
+          {#if s.tempC != null && show("temp") && !inBadge("gpu", shows, "temp")}<Kv label={tr("temperature")} value={celsius(s.tempC)} />{/if}
+          {#if s.powerW != null && show("power") && !inBadge("gpu", shows, "power", gpuPowerSaysMore(s))}
             <Kv label={tr("power")} value={s.powerLimitW ? `${s.powerW.toFixed(0)} / ${s.powerLimitW.toFixed(0)} W` : `${s.powerW.toFixed(0)} W`} />
           {/if}
           {#if s.coreMhz != null && show("coreClock")}<Kv label={tr("coreClock")} value={mhz(s.coreMhz)} />{/if}
@@ -134,6 +133,14 @@
             {:else if s.fanRpm != null}
               <Kv label={tr("fan")} value="{s.fanRpm} rpm" />
             {/if}
+          {/if}
+          {#if lim && show("limit")}
+            <Kv
+              label={tr("limitShort")}
+              value={reasonLabels(lim, GPU_REASONS, tr)}
+              title={limitTip(tr("gpuLimitHead"), lim, GPU_REASONS, tr, "limGpuSource")}
+              tone={limitTone(lim)}
+            />
           {/if}
         </div>
       </div>

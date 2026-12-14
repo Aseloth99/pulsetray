@@ -5,7 +5,10 @@
 //!   USB bridges usually don't answer). Includes the drive's own warning / critical thresholds.
 //! * NVMe: the SMART / health information log page (`StorageDeviceProtocolSpecificProperty`, log page 2) —
 //!   what Windows' own "Drive health" uses: critical warning bits, wear (percentage used), available spare,
-//!   data written, power-on hours, unsafe shutdowns, media errors.
+//!   data written, power-on hours, unsafe shutdowns, media errors; and the drive's thermal management: how long it
+//!   ran above its warning / critical temperature, and how often and how long it slowed itself down to cool off
+//!   (two levels, TMT1 light and TMT2 heavy). Whether it does so *now* is told by comparing two reads
+//!   (`mark_throttling`).
 //!
 //! The device is opened with no access rights (enough for these queries), so it works for a normal user.
 
@@ -45,6 +48,17 @@ pub struct NvmeHealth {
     pub power_on_hours: u64,
     pub unsafe_shutdowns: u64,
     pub media_errors: u64,
+    /// Minutes the drive has spent at or above its warning / critical composite temperature (lifetime).
+    pub warn_temp_minutes: Option<u32>,
+    pub crit_temp_minutes: Option<u32>,
+    /// Thermal management (lifetime): how often the drive started to slow itself down to cool off, and for how
+    /// many seconds in all, at the light (TMT1) and the heavy (TMT2) level. 0 on drives that don't do it.
+    /// Each of these six is `None` when the drive doesn't report it: a log too short to have it, all ones (u32::MAX)
+    /// or, for a time, a placeholder (`tmt_time`).
+    pub tmt1_count: Option<u32>,
+    pub tmt2_count: Option<u32>,
+    pub tmt1_secs: Option<u32>,
+    pub tmt2_secs: Option<u32>,
 }
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
@@ -58,6 +72,9 @@ pub struct DiskHealth {
     pub nvme: Option<NvmeHealth>,
     /// "good", "warn", "bad", or "" when only the temperature is known.
     pub status: String,
+    /// Is the drive slowing itself down because of heat (`mark_throttling`)? "heavy" (TMT2) / "light" (TMT1) since the
+    /// previous read, "none"; `None` = not known: no NVMe thermal management data, or no recent read to compare with.
+    pub throttle: Option<&'static str>,
 }
 
 fn le(bytes: &[u8]) -> u128 {
@@ -92,6 +109,9 @@ pub fn parse_nvme_log(log: &[u8]) -> Option<(NvmeHealth, Option<i16>)> {
     let temp = (kelvin > 200 && kelvin < 450).then(|| kelvin as i16 - 273);
     let units = |r: std::ops::Range<usize>| le(&log[r]) as f64 * 512_000.0;
     let count = |r: std::ops::Range<usize>| le(&log[r]).min(u64::MAX as u128) as u64;
+    // The thermal fields (NVMe 1.2 and later) sit past the counters; a shorter log simply has none.
+    let dword = |at: usize| log.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let (tmt1_count, tmt2_count) = (reported(dword(216)), reported(dword(220)));
     Some((
         NvmeHealth {
             critical_warning: log[0],
@@ -104,9 +124,73 @@ pub fn parse_nvme_log(log: &[u8]) -> Option<(NvmeHealth, Option<i16>)> {
             power_on_hours: count(128..144),
             unsafe_shutdowns: count(144..160),
             media_errors: count(160..176),
+            warn_temp_minutes: reported(dword(192)),
+            crit_temp_minutes: reported(dword(196)),
+            tmt1_count,
+            tmt2_count,
+            tmt1_secs: tmt_time(dword(224), dword(216)),
+            tmt2_secs: tmt_time(dword(228), dword(220)),
         },
         temp,
     ))
+}
+
+/// A thermal field as read, `None` when it isn't there or is all ones (u32::MAX: "not reported", never a count).
+fn reported(v: Option<u32>) -> Option<u32> {
+    v.filter(|v| *v != u32::MAX)
+}
+
+/// A thermal-management total time as read (`secs`, next to its level's transition count as read), or `None`: not
+/// there, all ones (u32::MAX), or 65535 next to no counted transition, a placeholder (the NVMe drive of the dev
+/// machine reports 65535 s at the heavy level, which it has never entered: 18 hours of heavy throttling that never
+/// happened). A real time that large comes with transitions; a count of all ones is none.
+fn tmt_time(secs: Option<u32>, transitions: Option<u32>) -> Option<u32> {
+    let secs = reported(secs)?;
+    let counted = transitions.is_some_and(|n| n > 0 && n != u32::MAX);
+    (counted || secs != 0xFFFF).then_some(secs)
+}
+
+/// Did the drive slow itself down because of heat between two reads of its log? "heavy" when its second thermal
+/// management level (TMT2) was on (its time or its count grew), "light" for the first level (TMT1), else "none".
+/// `None` when the two reads can't be compared: a counter went back or the power cycles differ (another drive in
+/// the slot, or the drive was powered off and on in between, e.g. by sleep).
+pub fn throttle_between(prev: &NvmeHealth, now: &NvmeHealth) -> Option<&'static str> {
+    // a field that is not reported in either read (`reported`, `tmt_time`) is left out of the comparison
+    let grew = |a: Option<u32>, b: Option<u32>| matches!((a, b), (Some(a), Some(b)) if b > a);
+    let both = |a: Option<u32>, b: Option<u32>| a.is_some() && b.is_some();
+    let pairs = [
+        (prev.tmt1_count, now.tmt1_count),
+        (prev.tmt2_count, now.tmt2_count),
+        (prev.tmt1_secs, now.tmt1_secs),
+        (prev.tmt2_secs, now.tmt2_secs),
+    ];
+    // nothing to compare: the drive reports none of them
+    if !pairs.iter().any(|&(a, b)| both(a, b)) {
+        return None;
+    }
+    let back = pairs.iter().any(|&(a, b)| grew(b, a));
+    if back || now.power_cycles != prev.power_cycles {
+        return None;
+    }
+    Some(if grew(prev.tmt2_secs, now.tmt2_secs) || grew(prev.tmt2_count, now.tmt2_count) {
+        "heavy"
+    } else if grew(prev.tmt1_secs, now.tmt1_secs) || grew(prev.tmt1_count, now.tmt1_count) {
+        "light"
+    } else {
+        "none"
+    })
+}
+
+/// Fills in `throttle` of a fresh read from the read before it (`prev`; `None` when there is none recent enough to
+/// tell "now" from "some time ago"). Drives are matched by their number.
+pub fn mark_throttling(fresh: &mut [DiskHealth], prev: Option<&[DiskHealth]>) {
+    for h in fresh.iter_mut() {
+        let before = prev.and_then(|p| p.iter().find(|o| o.index == h.index)).and_then(|o| o.nvme.as_ref());
+        h.throttle = match (before, &h.nvme) {
+            (Some(b), Some(n)) => throttle_between(b, n),
+            _ => None,
+        };
+    }
 }
 
 /// Overall verdict, the way drive tools phrase it: "bad" when the drive itself raises a critical warning or is
@@ -153,6 +237,20 @@ unsafe fn query(h: HANDLE, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
     Some(buf)
 }
 
+/// The NVMe SMART / health information log (512 bytes), or `None` for a drive that isn't NVMe (or doesn't answer).
+unsafe fn health_log(h: HANDLE) -> Option<Vec<u8>> {
+    let mut p = Vec::with_capacity(PROTOCOL_HEADER + HEALTH_LOG_LEN);
+    p.extend_from_slice(&STORAGE_DEVICE_PROTOCOL_SPECIFIC_PROPERTY.to_le_bytes());
+    p.extend_from_slice(&0u32.to_le_bytes());
+    for v in [PROTOCOL_TYPE_NVME, NVME_DATA_TYPE_LOG_PAGE, NVME_LOG_PAGE_HEALTH_INFO, 0, 40, HEALTH_LOG_LEN as u32, 0, 0] {
+        p.extend_from_slice(&v.to_le_bytes());
+    }
+    p.extend_from_slice(&[0u8; 8]);
+    p.resize(PROTOCOL_HEADER + HEALTH_LOG_LEN, 0);
+    let buf = query(h, &p, p.len())?;
+    (buf.len() >= PROTOCOL_HEADER + HEALTH_LOG_LEN).then(|| buf[PROTOCOL_HEADER..PROTOCOL_HEADER + HEALTH_LOG_LEN].to_vec())
+}
+
 unsafe fn read_handle(h: HANDLE, index: u32) -> Option<DiskHealth> {
     let mut out = DiskHealth { index, ..Default::default() };
     let mut q = Vec::with_capacity(12);
@@ -165,23 +263,11 @@ unsafe fn read_handle(h: HANDLE, index: u32) -> Option<DiskHealth> {
         out.crit_c = c;
     }
 
-    let mut p = Vec::with_capacity(PROTOCOL_HEADER + HEALTH_LOG_LEN);
-    p.extend_from_slice(&STORAGE_DEVICE_PROTOCOL_SPECIFIC_PROPERTY.to_le_bytes());
-    p.extend_from_slice(&0u32.to_le_bytes());
-    for v in [PROTOCOL_TYPE_NVME, NVME_DATA_TYPE_LOG_PAGE, NVME_LOG_PAGE_HEALTH_INFO, 0, 40, HEALTH_LOG_LEN as u32, 0, 0] {
-        p.extend_from_slice(&v.to_le_bytes());
-    }
-    p.extend_from_slice(&[0u8; 8]);
-    p.resize(PROTOCOL_HEADER + HEALTH_LOG_LEN, 0);
-    if let Some(buf) = query(h, &p, p.len()) {
-        if buf.len() >= PROTOCOL_HEADER + HEALTH_LOG_LEN {
-            if let Some((n, t)) = parse_nvme_log(&buf[PROTOCOL_HEADER..PROTOCOL_HEADER + HEALTH_LOG_LEN]) {
-                if out.temp_c.is_none() {
-                    out.temp_c = t;
-                }
-                out.nvme = Some(n);
-            }
+    if let Some((n, t)) = health_log(h).as_deref().and_then(parse_nvme_log) {
+        if out.temp_c.is_none() {
+            out.temp_c = t;
         }
+        out.nvme = Some(n);
     }
     if out.temp_c.is_none() && out.nvme.is_none() {
         return None;
@@ -252,6 +338,117 @@ mod tests {
         log
     }
 
+    /// A health log with the thermal fields: warning / critical minutes, TMT1 / TMT2 counts and seconds.
+    fn thermal_log(warn_min: u32, crit_min: u32, counts: (u32, u32), secs: (u32, u32)) -> Vec<u8> {
+        let mut log = nvme_log(0, 100, 10, 2, 0);
+        for (at, v) in [(192, warn_min), (196, crit_min), (216, counts.0), (220, counts.1), (224, secs.0), (228, secs.1)] {
+            log[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        log
+    }
+
+    fn nvme_of(log: &[u8]) -> NvmeHealth {
+        parse_nvme_log(log).unwrap().0
+    }
+
+    fn drive(index: u32, n: Option<NvmeHealth>) -> DiskHealth {
+        DiskHealth { index, temp_c: Some(50), nvme: n, ..Default::default() }
+    }
+
+    #[test]
+    fn thermal_management_fields_are_read_at_their_nvme_offsets() {
+        let n = nvme_of(&thermal_log(12, 1, (7, 2), (3600, 45)));
+        assert_eq!((n.warn_temp_minutes, n.crit_temp_minutes), (Some(12), Some(1)));
+        assert_eq!((n.tmt1_count, n.tmt2_count, n.tmt1_secs, n.tmt2_secs), (Some(7), Some(2), Some(3600), Some(45)));
+        // the fields before them are unchanged
+        assert_eq!((n.power_cycles, n.power_on_hours, n.unsafe_shutdowns), (1330, 7035, 160));
+        // a log that ends before the thermal fields still gives the rest; the thermal fields are not reported
+        let short = &nvme_log(0, 100, 10, 2, 0)[..180];
+        let n = nvme_of(short);
+        assert_eq!(n.power_on_hours, 7035);
+        assert_eq!((n.warn_temp_minutes, n.crit_temp_minutes, n.tmt1_count, n.tmt2_count), (None, None, None, None));
+        assert_eq!((n.tmt1_secs, n.tmt2_secs), (None, None));
+        // one that ends inside them has the ones before its end
+        let n = nvme_of(&thermal_log(12, 1, (7, 2), (3600, 45))[..224]);
+        assert_eq!((n.tmt2_count, n.tmt1_secs), (Some(2), None));
+    }
+
+    #[test]
+    fn an_all_ones_time_without_transitions_is_a_placeholder() {
+        // what the dev machine's drive reports: 355 s light, 65535 s heavy, no transitions counted
+        let n = nvme_of(&thermal_log(0, 0, (0, 0), (355, 0xFFFF)));
+        assert_eq!((n.tmt1_secs, n.tmt2_secs), (Some(355), None));
+        assert_eq!(nvme_of(&thermal_log(0, 0, (0, 0), (u32::MAX, 0))).tmt1_secs, None);
+        // with transitions it is a real (if long) time
+        assert_eq!(nvme_of(&thermal_log(0, 0, (0, 3), (0, 0xFFFF))).tmt2_secs, Some(0xFFFF));
+        // a count of all ones is no transition: 65535 next to it is still a placeholder
+        assert_eq!(nvme_of(&thermal_log(0, 0, (0, u32::MAX), (0, 0xFFFF))).tmt2_secs, None);
+        // all ones is never a time, transitions or not
+        assert_eq!(nvme_of(&thermal_log(0, 0, (5, 0), (u32::MAX, 0))).tmt1_secs, None);
+        // a placeholder never reads as a slowdown, and the other level is still compared
+        let a = nvme_of(&thermal_log(0, 0, (0, 0), (355, 0xFFFF)));
+        assert_eq!(throttle_between(&a, &nvme_of(&thermal_log(0, 0, (0, 0), (355, 0xFFFF)))), Some("none"));
+        assert_eq!(throttle_between(&a, &nvme_of(&thermal_log(0, 0, (0, 0), (390, 0xFFFF)))), Some("light"));
+    }
+
+    #[test]
+    fn all_ones_is_not_reported_in_any_thermal_field() {
+        let n = nvme_of(&thermal_log(u32::MAX, u32::MAX, (u32::MAX, u32::MAX), (u32::MAX, u32::MAX)));
+        assert_eq!((n.warn_temp_minutes, n.crit_temp_minutes, n.tmt1_count, n.tmt2_count), (None, None, None, None));
+        assert_eq!((n.tmt1_secs, n.tmt2_secs), (None, None));
+        // the fields around them are read as before
+        assert_eq!((n.power_cycles, n.power_on_hours), (1330, 7035));
+        // one such field leaves the others as read
+        let n = nvme_of(&thermal_log(u32::MAX, 3, (u32::MAX, 2), (100, 45)));
+        assert_eq!((n.warn_temp_minutes, n.crit_temp_minutes, n.tmt1_count, n.tmt2_count), (None, Some(3), None, Some(2)));
+        assert_eq!((n.tmt1_secs, n.tmt2_secs), (Some(100), Some(45)));
+        // a drive that reports none of them can't say whether it slowed down
+        let none = nvme_of(&thermal_log(u32::MAX, u32::MAX, (u32::MAX, u32::MAX), (u32::MAX, u32::MAX)));
+        assert_eq!(throttle_between(&none, &none.clone()), None);
+        // the reported ones are still compared: a count of all ones neither grows nor goes back
+        let a = nvme_of(&thermal_log(0, 0, (u32::MAX, u32::MAX), (100, 0)));
+        assert_eq!(throttle_between(&a, &nvme_of(&thermal_log(0, 0, (4, u32::MAX), (100, 0)))), Some("none"));
+        assert_eq!(throttle_between(&a, &nvme_of(&thermal_log(0, 0, (u32::MAX, u32::MAX), (130, 0)))), Some("light"));
+    }
+
+    #[test]
+    fn throttling_now_is_a_counter_that_grew_since_the_previous_read() {
+        let base = nvme_of(&thermal_log(0, 0, (4, 1), (100, 10)));
+        let same = nvme_of(&thermal_log(0, 0, (4, 1), (100, 10)));
+        assert_eq!(throttle_between(&base, &same), Some("none"));
+        assert_eq!(throttle_between(&base, &nvme_of(&thermal_log(0, 0, (4, 1), (130, 10)))), Some("light"), "TMT1 time grew");
+        assert_eq!(throttle_between(&base, &nvme_of(&thermal_log(0, 0, (5, 1), (100, 10)))), Some("light"), "TMT1 started again");
+        assert_eq!(throttle_between(&base, &nvme_of(&thermal_log(0, 0, (5, 1), (140, 12)))), Some("heavy"), "TMT2 wins");
+        assert_eq!(throttle_between(&base, &nvme_of(&thermal_log(0, 0, (4, 2), (100, 10)))), Some("heavy"));
+        // the warning-temperature minutes alone are no slowdown
+        assert_eq!(throttle_between(&base, &nvme_of(&thermal_log(5, 0, (4, 1), (100, 10)))), Some("none"));
+    }
+
+    #[test]
+    fn reads_that_cant_be_compared_tell_nothing() {
+        let base = nvme_of(&thermal_log(0, 0, (4, 1), (100, 10)));
+        // a counter went back: another drive, or a reset
+        assert_eq!(throttle_between(&base, &nvme_of(&thermal_log(0, 0, (0, 0), (0, 0)))), None);
+        // powered off and on in between (sleep): the counters may have grown at any time since
+        let mut cycled = nvme_of(&thermal_log(0, 0, (5, 1), (200, 10)));
+        cycled.power_cycles += 1;
+        assert_eq!(throttle_between(&base, &cycled), None);
+    }
+
+    #[test]
+    fn every_drive_is_compared_with_its_own_previous_read() {
+        let cool = nvme_of(&thermal_log(0, 0, (4, 1), (100, 10)));
+        let hot = nvme_of(&thermal_log(0, 0, (4, 1), (125, 10)));
+        let prev = vec![drive(0, Some(cool.clone())), drive(1, Some(cool.clone())), drive(3, None)];
+        let mut fresh = vec![drive(1, Some(hot.clone())), drive(0, Some(cool.clone())), drive(2, Some(hot.clone())), drive(3, None)];
+        mark_throttling(&mut fresh, Some(&prev));
+        let got: Vec<_> = fresh.iter().map(|h| (h.index, h.throttle)).collect();
+        assert_eq!(got, vec![(1, Some("light")), (0, Some("none")), (2, None), (3, None)], "new drive / no NVMe: not known");
+        // no recent read to compare with: nothing is known yet
+        mark_throttling(&mut fresh, None);
+        assert!(fresh.iter().all(|h| h.throttle.is_none()));
+    }
+
     #[test]
     fn temperature_is_the_composite_sensor_with_the_thresholds() {
         assert_eq!(parse_temperature(&temp_sample()), Some((47, Some(82), Some(85))));
@@ -278,7 +475,7 @@ mod tests {
     fn verdicts() {
         let with = |log: Vec<u8>, temp: Option<i16>| {
             let (n, _) = parse_nvme_log(&log).unwrap();
-            DiskHealth { index: 0, temp_c: temp, warn_c: Some(82), crit_c: Some(85), nvme: Some(n), status: String::new() }
+            DiskHealth { index: 0, temp_c: temp, warn_c: Some(82), crit_c: Some(85), nvme: Some(n), ..Default::default() }
         };
         assert_eq!(verdict(&with(nvme_log(0, 100, 10, 2, 0), Some(46))), "good");
         assert_eq!(verdict(&with(nvme_log(0, 100, 10, 85, 0), Some(46))), "warn", "worn");
@@ -296,6 +493,20 @@ mod tests {
     fn live_read() {
         for d in read_all() {
             println!("{d:?}");
+        }
+        // the thermal part of each NVMe log as raw bytes (176..232), to check the fields against the drive
+        for index in 0..MAX_DRIVES {
+            let path: Vec<u16> = format!("\\\\.\\PhysicalDrive{index}").encode_utf16().chain(Some(0)).collect();
+            unsafe {
+                let Ok(h) = CreateFileW(PCWSTR(path.as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None) else {
+                    continue;
+                };
+                if let Some(log) = health_log(h) {
+                    let hex: Vec<String> = log[176..232].chunks(4).map(|c| c.iter().map(|b| format!("{b:02x}")).collect()).collect();
+                    println!("drive {index} log[176..232] by 4 bytes: {}", hex.join(" "));
+                }
+                let _ = CloseHandle(h);
+            }
         }
     }
 }
