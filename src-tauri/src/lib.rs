@@ -3,6 +3,10 @@ mod alerts;
 mod autostart;
 mod battery;
 mod batteryreport;
+mod cli;
+#[cfg(test)]
+mod cli_exe_tests;
+mod cli_io;
 mod control;
 mod diskhealth;
 mod extsensors;
@@ -1921,6 +1925,11 @@ fn tray_value(mode: trayicon::Mode, m: &Metrics) -> Option<f64> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Command line (`--cli`, cli.rs): answers and exits before anything else. No unattended install, no hand-over to
+    // a running PulseTray, no update probation, no Tauri, no window: it only reads the system's numbers.
+    if let Some(code) = cli::from_env() {
+        std::process::exit(code);
+    }
     // Unattended install: an exe named "...Katılımsız..." installs itself for this user and starts the installed copy; `--kaldir`
     // removes the installed copy. Before everything else: the update probation and the single instance must not
     // count or catch these short-lived processes.

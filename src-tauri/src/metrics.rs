@@ -279,6 +279,38 @@ pub struct Sampler {
     tick: u64,
     cache: Cache,
     physical_cores: usize,
+    /// The command line (cli.rs, `for_cli`): every rate-based part (processes, GPU counters, PDH, disk I/O) is
+    /// measured on every call, as if each tick were the one the slow parts run on, so two calls are enough for every
+    /// rate. What asks the drives themselves goes by the clock instead (`CLI_STORAGE_EVERY`, `CLI_HEALTH_EVERY`).
+    every_tick: bool,
+    /// How many apps each top list keeps (`TOP_APPS`; the command line keeps them all).
+    top_apps: usize,
+    /// The command line only: when volume capacity and drive health were last read (`None`: not yet).
+    cli_storage_at: Option<Instant>,
+    cli_health_at: Option<Instant>,
+}
+
+/// The command line reads volume capacity and file systems at most this often, the app's on-screen cadence: a
+/// `watch` every 0.2 s must not ask every drive five times a second. The first call always reads them.
+const CLI_STORAGE_EVERY: Duration = Duration::from_secs(15);
+/// The same for drive temperature and wear (an IOCTL to every physical drive).
+const CLI_HEALTH_EVERY: Duration = Duration::from_secs(30);
+
+/// Is a part read by the clock due (never read, or `every` has passed)? If so, its time is now.
+fn due(at: &mut Option<Instant>, every: Duration) -> bool {
+    let now = Instant::now();
+    if at.is_some_and(|t| now.saturating_duration_since(t) < every) {
+        return false;
+    }
+    *at = Some(now);
+    true
+}
+
+/// Disk I/O counted over a span this long is not shown as a rate. The app refreshes the counters only while the
+/// popup is open, so after a long gap a first reading would squeeze minutes of I/O into a few seconds. The command
+/// line refreshes them on every call: its span is always exact (`watch --interval 10`), so it is never stale.
+fn disk_span_stale(dt: f64, every_tick: bool) -> bool {
+    !every_tick && dt > 5.0
 }
 
 /// ACPI thermal zones on some desktop boards are constants (a fixed 27.8 °C, say). A real CPU sensor never
@@ -473,11 +505,11 @@ fn npus_now(npus: &[NpuStatic], counters: &HashMap<String, crate::pdh::GpuCounte
         .collect()
 }
 
-/// The apps that use the NPU, busiest first; the ones that don't are left out.
-fn npu_tops(all: &[ProcInfo]) -> Vec<ProcInfo> {
+/// The apps that use the NPU, busiest first, at most `keep` (like every top list); the ones that don't are left out.
+fn npu_tops(all: &[ProcInfo], keep: usize) -> Vec<ProcInfo> {
     let mut v: Vec<ProcInfo> = all.iter().filter(|p| p.npu > 0.0).cloned().collect();
     v.sort_by(|a, b| b.npu.total_cmp(&a.npu));
-    v.truncate(TOP_APPS);
+    v.truncate(keep);
     v
 }
 
@@ -539,7 +571,19 @@ impl Sampler {
             tick: 0,
             cache,
             physical_cores: System::physical_core_count().unwrap_or(0),
+            every_tick: false,
+            top_apps: TOP_APPS,
+            cli_storage_at: None,
+            cli_health_at: None,
         }
+    }
+
+    /// For the command line (cli.rs): no data folder (nothing is written, today's network total is not kept), every
+    /// rate-based part measured on every call (a rate then spans exactly the time between two calls), volume capacity
+    /// and drive health on the first call and then by the clock, and every app in the top lists. Called with
+    /// `visible` = true.
+    pub fn for_cli() -> Self {
+        Self { every_tick: true, top_apps: usize::MAX, ..Self::new(None) }
     }
 
     /// `visible` = popup is open. Hidden, only what the charts' history and the tray tooltip need is measured
@@ -679,11 +723,17 @@ impl Sampler {
         // long gap (a first reading would otherwise be minutes of I/O squeezed into a few seconds).
         let disk_dt = self.last_disk.elapsed().as_secs_f64().max(0.001);
         self.last_disk = Instant::now();
-        let disk_stale = disk_dt > 5.0;
+        let every = self.every_tick;
+        let disk_stale = disk_span_stale(disk_dt, every);
         // Disk I/O every tick; capacity and file systems every 15 s on screen (every minute in the background when
-        // the "drive almost full" alert is on).
+        // the "drive almost full" alert is on). The command line: on its first call, then every 15 s.
+        let storage = if every {
+            due(&mut self.cli_storage_at, CLI_STORAGE_EVERY)
+        } else {
+            (visible && tick % 15 == 1) || (!visible && f.alerts && tick % 30 == 1)
+        };
         let mut kind = DiskRefreshKind::nothing().with_io_usage();
-        if (visible && tick % 15 == 1) || (!visible && f.alerts && tick % 30 == 1) || self.cache.disks.is_empty() {
+        if storage || self.cache.disks.is_empty() {
             kind = kind.with_storage();
         }
         self.disks.refresh_specifics(true, kind);
@@ -752,7 +802,7 @@ impl Sampler {
         }
 
         // Hidden ticks are 2 s apart already; on screen the slow parts run every other (1 s) tick.
-        let every2 = !visible || tick % 2 == 0;
+        let every2 = !visible || tick % 2 == 0 || every;
 
         // GPU counters (hundreds of PDH instances): only if something shows them (per-app GPU: on screen only). The
         // NPU's load is in the same counters.
@@ -842,8 +892,9 @@ impl Sampler {
         // Process list: every 3rd tick, also in the tray (3 s apart on screen, 6 s hidden). Besides the "top apps"
         // tile it tells the charts who caused a peak, and the alerts which app hogs the CPU. One system call
         // (procs.rs); the first reading only sets the baseline.
-        if tick % 3 == 0 {
+        if tick % 3 == 0 || every {
             let cores = self.sys.cpus().len().max(1);
+            let keep = self.top_apps;
             if let Some(list) = self.procs.sample(cores) {
                 // Per-app GPU loads are only as fresh as the last GPU counter read.
                 let gpu_fresh = c.gpu_pids_at.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
@@ -870,7 +921,7 @@ impl Sampler {
                 let top = |key: fn(&ProcInfo) -> f64| {
                     let mut v = all.clone();
                     v.sort_by(|a, b| key(b).total_cmp(&key(a)));
-                    v.truncate(TOP_APPS);
+                    v.truncate(keep);
                     v
                 };
                 c.top_cpu = top(|p| p.cpu as f64);
@@ -878,7 +929,7 @@ impl Sampler {
                 c.top_disk = top(|p| p.disk);
                 c.top_gpu = top(|p| p.gpu as f64);
                 c.top_gpu_by_adapter = if gpu_fresh { adapter_tops(&all, &c.gpu_adapter_pids) } else { Vec::new() };
-                c.top_npu = if gpu_fresh && !self.npus.is_empty() { npu_tops(&all) } else { Vec::new() };
+                c.top_npu = if gpu_fresh && !self.npus.is_empty() { npu_tops(&all, keep) } else { Vec::new() };
                 c.procs_sampled = true;
                 c.procs_gpu_fresh = gpu_fresh;
             }
@@ -896,12 +947,14 @@ impl Sampler {
         if !visible {
             return;
         }
-        // Drive temperature / wear changes slowly: once on the first visible tick, then every 30 s.
-        if tick % 30 == 3 || !c.disk_health_read {
+        // Drive temperature / wear changes slowly: once on the first visible tick, then every 30 s (the command line:
+        // on its first call, then every 30 s by the clock).
+        let health = if every { due(&mut self.cli_health_at, CLI_HEALTH_EVERY) } else { tick % 30 == 3 || !c.disk_health_read };
+        if health {
             c.disk_health = diskhealth::read_all();
             c.disk_health_read = true;
         }
-        if f.wifi && tick % 2 == 0 {
+        if f.wifi && (tick % 2 == 0 || every) {
             c.wifi = wifi::read();
             c.wifi_present = c.wifi.is_some();
             c.wifi_probed = true;
@@ -910,7 +963,7 @@ impl Sampler {
             c.wifi_present = wifi::read().is_some();
             c.wifi_probed = true;
         }
-        if tick % 5 == 1 || c.perf.0 == 0 {
+        if tick % 5 == 1 || c.perf.0 == 0 || every {
             c.perf = perf_info();
         }
     }

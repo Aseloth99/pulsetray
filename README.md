@@ -165,6 +165,34 @@ Once a day PulseTray asks `https://macik.com.tr/api/updates/check` (with the app
 - If a new version dies at start-up twice, the previous version is restored automatically and that version is not offered again.
 - The server can send a one-line **announcement**. It appears above the panel and is dismissed with the cross. The link in an announcement is only opened if it is an https address on macik.com.tr.
 
+## Command line (for scripts and AI)
+
+`PulseTray.exe --cli <command> [options]` gives the numbers PulseTray measures as JSON, without opening a window: no tray icon, no notifications, no update check. It also works while PulseTray is open, and it does not contact the open app. From source: `cargo run -- --cli <command>` in `src-tauri`.
+
+Every line on stdout is one JSON object: progress lines `{"event":"progress",...}` and, last, exactly one result, `{"ok":true,...}` or `{"ok":false,"error":{"code":"...","message":"..."}}`. Keys are English. Exit codes: `0` success, `1` the job failed or was stopped, `2` wrong command, option or value. `--result FILE` also writes the result to a JSON file.
+
+| Command | What it does |
+| --- | --- |
+| `snapshot` | Everything at once: CPU (load per logical processor, clock, temperature, power), GPUs and NPUs (load, memory, temperature, clocks, fan, power), memory and commit, disks (activity, volumes, and per drive its model, temperature and NVMe health), network (speed, adapter, Wi-Fi), battery, system counts and the busiest apps. `--interval SECONDS` is the time loads and speeds are measured over (default 0.5), `--top N` the length of each top list (default 5) |
+| `watch` | The same fields again and again, one JSON line per sample, then a summary with minimum, average and maximum. `--interval SECONDS` (default 1), `--count N` (default 10; `0` runs until stopped), `--top N` (default 3) |
+| `processes` | The busiest apps, grouped by program name like the Top Apps tile, with their process ids. `--sort` takes `cpu`, `ram`, `disk` or `gpu` (default `cpu`); `--top N` (default 10; `0` lists all) |
+| `help [command]` | Every command, option and example, as JSON |
+| `version` | The app version |
+
+```powershell
+PS> $s = .\PulseTray.exe --cli snapshot | ConvertFrom-Json
+PS> $s.cpu.usage_percent, $s.memory.usage_percent, $s.disks.drives[0].temperature_c
+7.4
+48.2
+41
+PS> (.\PulseTray.exe --cli processes --sort ram --top 3 | ConvertFrom-Json).processes.name
+chrome.exe
+Code.exe
+explorer.exe
+```
+
+The command line only reads: it changes nothing, writes no settings, starts no other program and sends nothing over the network. Loads and speeds are rates, so each command reads twice, `--interval` seconds apart; a snapshot takes about a second. Percentages run from 0 to 100. An app's `cpu_percent` is its share of the whole CPU, as in Task Manager, and `ram_bytes` is its private working set. Temperatures and power come from Windows, the drives, the GPU driver, and MSI Afterburner or HWiNFO when one of them runs (`temperature_source` and `power_source` say which). The optional Sensor Support is not used by the command line and never started, so a value only it can read is `null`, as is anything this PC doesn't report. Non-ASCII characters on stdout are written as `\uXXXX` escapes, so Windows PowerShell 5.1 reads them correctly. The exe has no console of its own: pipe or capture the output as above, or use `start /wait` in `cmd.exe`, so the shell waits for the result. To stop a `watch`, press `Ctrl+C` in the terminal or end the process; the result then reports `cancelled`, with the samples and the summary so far.
+
 ## Architecture
 
 ```mermaid
@@ -229,6 +257,7 @@ pulsetray/
 | `alerts.rs`, `toast.rs` | alert rules and Windows notifications |
 | `apps.rs`, `trayicon.rs`, `batteryreport.rs`, `usage.rs`, `autostart.rs` | app icons and actions, the live tray icon, battery history from `powercfg`, per-day network totals, start at login |
 | `updater.rs`, `updatestate.rs`, `remote_notice.rs` | update check, download, SHA-256 check, install and roll-back; the update state machine; the announcement line |
+| `cli.rs`, `cli_io.rs` | the command line (`--cli`): `snapshot`, `watch`, `processes` on the same sampler; JSON Lines output, options, help, terminal output and Ctrl+C |
 
 ## Build
 
@@ -257,6 +286,13 @@ cargo test               # Rust unit tests
 ```
 
 A few Rust tests are marked `#[ignore]` because they read the real hardware, show notifications or need a network; run them on purpose with `cargo test -- --ignored --nocapture`.
+
+The command line also has end-to-end tests that run a built release `pulsetray.exe` (pipes, exit codes, terminal output, Ctrl+C, no window, no WebView2, nothing installed by a "Katılımsız" copy). They are skipped unless `PT_CLI_EXE` points at the exe:
+
+```powershell
+$env:PT_CLI_EXE = "$PWD\target\release\pulsetray.exe"
+cargo test cli_exe -- --test-threads=1
+```
 
 ## Platform notes
 

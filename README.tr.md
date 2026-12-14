@@ -165,6 +165,34 @@ Günde bir kez PulseTray, `https://macik.com.tr/api/updates/check` adresine (uyg
 - Yeni sürüm açılışta iki kez ölürse önceki sürüm otomatik geri gelir ve o sürüm bir daha sunulmaz.
 - Sunucu tek satırlık bir **duyuru** gönderebilir. Panelin üstünde çıkar ve ✕ ile kapatılır. Duyurudaki bağlantı yalnızca macik.com.tr üzerindeki bir https adresiyse açılır.
 
+## Komut satırı (betikler ve yapay zekâ için)
+
+`PulseTray.exe --cli <komut> [seçenekler]` PulseTray'in ölçtüğü değerleri pencere açmadan JSON olarak verir; tepsi simgesi, bildirim ve güncelleme denetimi yoktur. PulseTray açıkken de çalışır ve açık uygulamayla hiç konuşmaz. Kaynaktan: `src-tauri` içinde `cargo run -- --cli <komut>`.
+
+stdout'taki her satır tek bir JSON nesnesidir: ilerleme satırları `{"event":"progress",...}` ve en sonda tek bir sonuç, `{"ok":true,...}` ya da `{"ok":false,"error":{"code":"...","message":"..."}}`. Anahtarlar İngilizcedir. Çıkış kodları: `0` başarılı, `1` iş başarısız ya da durduruldu, `2` yanlış komut, seçenek ya da değer. `--result DOSYA` sonucu ayrıca bir JSON dosyasına yazar.
+
+| Komut | Ne yapar |
+| --- | --- |
+| `snapshot` | Hepsi bir arada: işlemci (mantıksal işlemci başına yük, saat hızı, sıcaklık, güç), ekran kartları ve NPU'lar (yük, bellek, sıcaklık, saat hızları, fan, güç), bellek ve ayrılmış bellek, diskler (etkinlik, birimler ve sürücü başına model, sıcaklık ve NVMe sağlığı), ağ (hız, bağdaştırıcı, Wi-Fi), pil, sistem sayıları ve en çok kaynak kullanan uygulamalar. `--interval SANİYE` yüklerin ve hızların ölçüldüğü süredir (varsayılan 0,5), `--top N` her listenin uzunluğu (varsayılan 5) |
+| `watch` | Aynı alanlar tekrar tekrar, her örnek için bir JSON satırı; sonunda en düşük, ortalama ve en yüksek değerlerle bir özet. `--interval SANİYE` (varsayılan 1), `--count N` (varsayılan 10; `0` durdurulana kadar sürer), `--top N` (varsayılan 3) |
+| `processes` | En çok kaynak kullanan uygulamalar, Uygulamalar kutucuğundaki gibi program adına göre gruplanmış, süreç numaralarıyla. `--sort` için `cpu`, `ram`, `disk` ya da `gpu` (varsayılan `cpu`); `--top N` (varsayılan 10; `0` hepsini listeler) |
+| `help [komut]` | Tüm komutlar, seçenekler ve örnekler (JSON) |
+| `version` | Uygulama sürümü |
+
+```powershell
+PS> $s = .\PulseTray.exe --cli snapshot | ConvertFrom-Json
+PS> $s.cpu.usage_percent, $s.memory.usage_percent, $s.disks.drives[0].temperature_c
+7.4
+48.2
+41
+PS> (.\PulseTray.exe --cli processes --sort ram --top 3 | ConvertFrom-Json).processes.name
+chrome.exe
+Code.exe
+explorer.exe
+```
+
+Komut satırı yalnızca okur: hiçbir şeyi değiştirmez, ayar yazmaz, başka program başlatmaz ve ağa hiçbir şey göndermez. Yükler ve hızlar orandır; bu yüzden her komut `--interval` saniye arayla iki kez okur, bir anlık görüntü yaklaşık bir saniye sürer. Yüzdeler 0 ile 100 arasındadır. Bir uygulamanın `cpu_percent` değeri, Görev Yöneticisi'ndeki gibi tüm işlemcideki payıdır; `ram_bytes` ise özel çalışma kümesidir. Sıcaklık ve güç Windows'tan, sürücülerden, ekran kartı sürücüsünden ve açıksa MSI Afterburner ya da HWiNFO'dan gelir (`temperature_source` ve `power_source` hangisi olduğunu söyler). İsteğe bağlı Sensör Desteği komut satırında kullanılmaz ve hiç başlatılmaz; yalnızca onun okuyabildiği bir değer, bu bilgisayarın bildirmediği her değer gibi `null` olur. stdout'taki ASCII dışı karakterler `\uXXXX` kaçışıyla yazılır; Windows PowerShell 5.1 de doğru okur. Exe'nin kendi konsolu yoktur: kabuğun sonucu beklemesi için çıktıyı yukarıdaki gibi bir boruya verin ya da bir değişkene alın, `cmd.exe`'de ise `start /wait` kullanın. Bir `watch`'ı durdurmak için terminalde `Ctrl+C`'ye basın ya da süreci sonlandırın; sonuç o zaman o ana kadarki örnekler ve özetle birlikte `cancelled` bildirir.
+
 ## Mimari
 
 ```mermaid
@@ -229,6 +257,7 @@ pulsetray/
 | `alerts.rs`, `toast.rs` | uyarı kuralları ve Windows bildirimleri |
 | `apps.rs`, `trayicon.rs`, `batteryreport.rs`, `usage.rs`, `autostart.rs` | uygulama simgeleri ve eylemleri, canlı tepsi simgesi, `powercfg`'den pil geçmişi, günlük ağ toplamları, açılışta başlatma |
 | `updater.rs`, `updatestate.rs`, `remote_notice.rs` | güncelleme denetimi, indirme, SHA-256 doğrulaması, kurulum ve geri alma; güncelleme durum makinesi; duyuru satırı |
+| `cli.rs`, `cli_io.rs` | komut satırı (`--cli`): aynı ölçüm koduyla `snapshot`, `watch`, `processes`; JSON Lines çıktı, seçenekler, yardım, terminal çıktısı ve Ctrl+C |
 
 ## Derleme
 
@@ -257,6 +286,13 @@ cargo test               # Rust birim testleri
 ```
 
 Birkaç Rust testi `#[ignore]` ile işaretlidir, çünkü gerçek donanımı okur, bildirim gösterir ya da ağ ister; bilerek çalıştırmak için `cargo test -- --ignored --nocapture`.
+
+Komut satırının, derlenmiş bir sürüm `pulsetray.exe`'sini çalıştıran uçtan uca testleri de vardır (borular, çıkış kodları, terminal çıktısı, Ctrl+C, pencere yok, WebView2 yok, "Katılımsız" adlı kopya hiçbir şey kurmaz). `PT_CLI_EXE` exe'yi göstermedikçe atlanırlar:
+
+```powershell
+$env:PT_CLI_EXE = "$PWD\target\release\pulsetray.exe"
+cargo test cli_exe -- --test-threads=1
+```
 
 ## Platform notları
 
