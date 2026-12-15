@@ -434,6 +434,7 @@ fn memory_json(m: &Metrics) -> Value {
         "available_bytes": m.mem_available,
         "usage_percent": percent_of(m.mem_used, m.mem_total),
         "cached_bytes": nonzero(m.mem_cached),
+        "modified_bytes": nonzero(m.mem_modified),
         "committed_bytes": nonzero(m.commit_used),
         "commit_limit_bytes": nonzero(m.commit_limit),
         "page_file_total_bytes": m.swap_total,
@@ -886,6 +887,7 @@ mod tests {
         assert_eq!(v["cpu"]["power_source"], Value::Null);
         assert_eq!(v["memory"]["usage_percent"], 25.0);
         assert_eq!(v["memory"]["committed_bytes"], Value::Null);
+        assert_eq!(v["memory"]["modified_bytes"], Value::Null);
         assert_eq!(v["gpus"][0]["usage_percent"], 77.8);
         assert_eq!(v["gpus"][0]["temperature_c"], Value::Null);
         assert_eq!(v["npus"], json!([]));

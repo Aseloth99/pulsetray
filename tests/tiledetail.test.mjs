@@ -144,3 +144,15 @@ test("the chip tooltips are formal Turkish and say how to get rid of the row", (
   assert.match(dict.tr.rowCoveredTip, /\{n\}/);
   assert.match(dict.en.rowCoveredTip, /\{n\}/);
 });
+
+test("the memory tile lists the modified page list as its own row (Task Manager keeps it out of 'in use')", () => {
+  const rows = rowsOf("memory");
+  assert.equal(rows.indexOf("modified"), rows.indexOf("cached") + 1);
+  for (const lang of ["en", "tr"]) {
+    assert.ok(dict[lang].modifiedMem && dict[lang].modifiedMemTip, lang);
+  }
+  assert.match(
+    read("src/lib/tiles/MemoryTile.svelte"),
+    /show\("modified"\) && m\.memModified && \[tr\("modifiedMem"\), bytes\(m\.memModified\), tr\("modifiedMemTip"\)\]/,
+  );
+});

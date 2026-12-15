@@ -206,6 +206,8 @@ export interface Metrics {
   memUsed: number;
   memAvailable: number;
   memCached: number;
+  /** Changed memory waiting to be written to disk; not counted in `memUsed` (0: unknown). */
+  memModified: number;
   commitUsed: number;
   commitLimit: number;
   swapTotal: number;

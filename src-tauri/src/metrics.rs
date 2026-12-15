@@ -132,6 +132,8 @@ pub struct Metrics {
     pub mem_used: u64,
     pub mem_available: u64,
     pub mem_cached: u64,
+    /// Changed memory waiting to be written to disk (0 when the counter is missing). Not part of `mem_used`.
+    pub mem_modified: u64,
     pub commit_used: u64,
     pub commit_limit: u64,
     pub swap_total: u64,
@@ -225,6 +227,8 @@ struct Cache {
     core_mhz: Vec<u32>,
     /// Page file (total, in use), bytes.
     pagefile: Option<(u64, u64)>,
+    /// The modified page list, bytes (None: no counter, `mem_used` stays sysinfo's).
+    mem_modified: Option<u64>,
     cpu_temp: Option<f32>,
     cpu_power: Option<f32>,
     cpu_temp_src: &'static str,
@@ -697,9 +701,13 @@ impl Sampler {
             cpu_power_src: c.cpu_power_src,
             cpu_limit: c.cpu_limit.clone(),
             mem_total: self.sys.total_memory(),
-            mem_used: self.sys.used_memory(),
+            mem_used: match c.mem_modified {
+                Some(modified) => ram_in_use(self.sys.total_memory(), self.sys.available_memory(), modified),
+                None => self.sys.used_memory(),
+            },
             mem_available: self.sys.available_memory(),
             mem_cached: c.perf.5,
+            mem_modified: c.mem_modified.unwrap_or(0),
             commit_used: c.perf.3,
             commit_limit: c.perf.4,
             swap_total,
@@ -795,6 +803,7 @@ impl Sampler {
         if let Some(p) = &self.pdh {
             p.collect();
             c.cpu_busy = p.cpu_busy();
+            c.mem_modified = p.mem_modified();
             c.core_busy = p.core_busy();
             c.disk_active = p.disk_active();
             c.phys_disks = p.physical_disks();
@@ -992,6 +1001,14 @@ impl Sampler {
             c.perf = perf_info();
         }
     }
+}
+
+/// RAM in use the way Task Manager counts it: everything that is neither available (standby + free) nor on the
+/// modified list. "Total - available" alone also counts the modified list, which holds changed pages no process
+/// has mapped any more (a big file being written, shared memory just released) until they reach the disk; with
+/// many gigabytes there the two figures drift far apart (44 GB here against Task Manager's 24.5 GB).
+pub(crate) fn ram_in_use(total: u64, available: u64, modified: u64) -> u64 {
+    total.saturating_sub(available).saturating_sub(modified)
 }
 
 #[cfg(windows)]
@@ -1318,6 +1335,20 @@ mod bench {
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    #[test]
+    fn ram_in_use_leaves_the_modified_list_out_like_task_manager() {
+        const GIB: u64 = 1 << 30;
+        // The reported case: 61.4 GB, 17.2 GB available, ~19.7 GB waiting to be written -> Task Manager's 24.5 GB.
+        let (total, available, modified) = (61_400 * GIB / 1000, 17_200 * GIB / 1000, 19_700 * GIB / 1000);
+        assert_eq!(ram_in_use(total, available, modified), total - available - modified);
+        assert_eq!(ram_in_use(total, available, modified) / (GIB / 10), 245);
+        // Nothing on the list: the old "total - available".
+        assert_eq!(ram_in_use(16 * GIB, 6 * GIB, 0), 10 * GIB);
+        // The three numbers are read at slightly different moments: never wrap below zero.
+        assert_eq!(ram_in_use(8 * GIB, 7 * GIB, 2 * GIB), 0);
+        assert_eq!(ram_in_use(8 * GIB, 9 * GIB, 0), 0);
+    }
 
     #[test]
     fn a_constant_temperature_sensor_is_dropped_but_a_live_one_is_kept() {

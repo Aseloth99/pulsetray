@@ -65,6 +65,7 @@ export const DETAIL: Record<string, DetailDef> = {
       ["used", "used"],
       ["available", "available"],
       ["cached", "cachedMem"],
+      ["modified", "modifiedMem"],
       ["commit", "commit"],
       ["type", "memType"],
       ["modules", "memModules"],
@@ -78,6 +79,8 @@ export const DETAIL: Record<string, DetailDef> = {
       ["none", "none"],
     ],
     badgeRows: { commit: "commit" },
+    // not a familiar figure: the chip says what it is
+    rowTips: { modified: "modifiedMemTip" },
     charts: [
       ["ram", "ram"],
       ["swap", "swap"],

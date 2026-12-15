@@ -40,6 +40,8 @@ pub struct Pdh {
     /// (why it is held back), see `CpuLimit`.
     perf_limit: Option<PDH_HCOUNTER>,
     perf_limit_flags: Option<PDH_HCOUNTER>,
+    /// Memory changed since it was read from disk, waiting to be written back: neither in use nor available.
+    mem_modified: Option<PDH_HCOUNTER>,
 }
 
 // PDH handles are plain integers; we only ever touch them from the sampler thread.
@@ -89,6 +91,7 @@ impl Pdh {
                 energy: add(w!("\\Energy Meter(*)\\Power")),
                 perf_limit: add(w!("\\Processor Information(*)\\% Performance Limit")),
                 perf_limit_flags: add(w!("\\Processor Information(*)\\Performance Limit Flags")),
+                mem_modified: add(w!("\\Memory\\Modified Page List Bytes")),
             };
             // Rate counters need a first sample to diff against.
             PdhCollectQueryData(query);
@@ -123,6 +126,11 @@ impl Pdh {
     pub fn cpu_mhz(&self) -> Option<u64> {
         let (perf, base) = (self.value(self.cpu_perf)?, self.value(self.cpu_base)?);
         (base > 0.0 && perf > 0.0).then(|| (base * perf / 100.0).round() as u64)
+    }
+
+    /// Bytes on the modified page list (Task Manager's "Modified"), see `metrics::ram_in_use`.
+    pub fn mem_modified(&self) -> Option<u64> {
+        self.value(self.mem_modified).filter(|v| v.is_finite() && *v >= 0.0).map(|v| v as u64)
     }
 
     /// Whole-CPU load: the share of time the processors were busy (0..100).
@@ -462,6 +470,20 @@ mod tests {
             sys.refresh_cpu_usage();
             println!("busy {:?}  sysinfo {:.1}  per core {:?}", p.cpu_busy(), sys.global_cpu_usage(), p.core_busy());
         }
+    }
+
+    #[test]
+    #[ignore = "reads this machine's counters: run with --ignored --nocapture"]
+    fn print_modified_list_vs_sysinfo() {
+        let p = super::Pdh::new().unwrap();
+        let mut sys = sysinfo::System::new();
+        sys.refresh_memory();
+        p.collect();
+        let modified = p.mem_modified().expect("the counter exists on every Windows 10 / 11");
+        let (total, avail) = (sys.total_memory(), sys.available_memory());
+        println!("total {total}  available {avail}  modified {modified}  sysinfo used {}  in use {}",
+            sys.used_memory(), crate::metrics::ram_in_use(total, avail, modified));
+        assert!(modified < total);
     }
 
     fn row(name: &str, v: f64) -> (String, f64) {

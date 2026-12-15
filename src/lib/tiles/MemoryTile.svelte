@@ -109,6 +109,7 @@
       show("used") && [tr("used"), bytes(m.memUsed)],
       show("available") && [tr("available"), bytes(m.memAvailable)],
       show("cached") && m.memCached && [tr("cachedMem"), bytes(m.memCached)],
+      show("modified") && m.memModified && [tr("modifiedMem"), bytes(m.memModified), tr("modifiedMemTip")],
       show("commit") && m.commitLimit && !inBadge("memory", shown, "commit") && [tr("commit"), `${bytes(m.commitUsed)} / ${bytes(m.commitLimit)}`, tr("commitTip")],
       show("type") && type && [tr("memType"), type],
       show("modules") && layout && [tr("memModules"), layout],
