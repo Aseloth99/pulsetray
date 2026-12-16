@@ -1411,6 +1411,22 @@ fn apply_hud(app: &AppHandle, state: &AppState) {
     make_tool_window(&w);
 }
 
+/// Each monitor's work area and scale (per mille), in a fixed order: changes when a monitor is added or removed, the
+/// displays are extended / duplicated, or a resolution, scale or taskbar changes.
+fn monitor_layout(app: &AppHandle) -> Vec<(i32, i32, u32, u32, u64)> {
+    let mut v: Vec<(i32, i32, u32, u32, u64)> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let wa = m.work_area();
+            (wa.position.x, wa.position.y, wa.size.width, wa.size.height, (m.scale_factor() * 1000.0).round() as u64)
+        })
+        .collect();
+    v.sort_unstable();
+    v
+}
+
 /// Where the user left it (if that spot is still on a monitor), else the top-right corner of the primary screen.
 fn place_hud(app: &AppHandle, state: &AppState, w: &WebviewWindow) {
     let size = w.outer_size().map(|s| (s.width, s.height)).unwrap_or((200, 120));
@@ -1567,7 +1583,7 @@ fn install_and_exit(app: &AppHandle, pkg: &updater::Downloaded) -> Result<(), up
     eprintln!("[updater] installing {}", pkg.version);
     // Once the exe is replaced, this exit must not count as proof that the NEW version is healthy.
     EXITING_FOR_UPDATE.store(true, Ordering::SeqCst);
-    if let Err(e) = updater::install_and_relaunch(pkg, env!("CARGO_PKG_VERSION")) {
+    if let Err(e) = updater::install_and_relaunch(pkg, env!("CARGO_PKG_VERSION"), &app.config().identifier) {
         EXITING_FOR_UPDATE.store(false, Ordering::SeqCst);
         return Err(e);
     }
@@ -2034,6 +2050,22 @@ pub fn run() {
             sensors_remove
         ])
         .setup(|app| {
+            // An old GitHub download still named "PulseTray-1.0.25-portable.exe" (Windows lists startup apps by that name):
+            // it becomes PulseTray.exe once and restarts from there; the start-at-login entry follows (updater.rs).
+            #[cfg(windows)]
+            if let Some(exe) = updater::settle_at_start(&app.config().identifier) {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                const DETACHED_PROCESS: u32 = 0x0000_0008;
+                let args: Vec<String> = std::env::args().skip(1).collect();
+                let spawned = std::process::Command::new(&exe)
+                    .args(updater::restart_args(&args, std::process::id()))
+                    .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+                    .spawn();
+                if spawned.is_ok() {
+                    std::process::exit(0);
+                }
+            }
             let state = Arc::new(AppState {
                 latest: Mutex::new(Metrics::default()),
                 hardware: Mutex::new(None),
@@ -2273,6 +2305,8 @@ pub fn run() {
                 let mut tray_smooth = trayicon::Smoother::new();
                 let mut last_tick: Option<Instant> = None;
                 let mut loops: u64 = 0;
+                // The screens as the mini gauge last saw them (see `monitor_layout`).
+                let mut hud_layout: Option<Vec<(i32, i32, u32, u32, u64)>> = None;
                 std::thread::sleep(Duration::from_millis(500));
                 loop {
                     loops += 1;
@@ -2301,7 +2335,16 @@ pub fn run() {
                     if hud_shown && loops.is_multiple_of(3) {
                         if let Some(w) = handle.get_webview_window(hud::LABEL) {
                             keep_hud_on_top(&w);
+                            // The screens changed (a monitor added or removed, "Extend" / "Duplicate", resolution or
+                            // scale): place the gauge again, so it never stays off screen or half outside a work area.
+                            let layout = monitor_layout(&handle);
+                            if hud_layout.as_ref().is_some_and(|l| *l != layout) {
+                                place_hud(&handle, &state, &w);
+                            }
+                            hud_layout = Some(layout);
                         }
+                    } else if !hud_shown {
+                        hud_layout = None;
                     }
                     if state.hud_pos_dirty.swap(false, Ordering::Relaxed) {
                         if let Some(pos) = *state.hud_pos.lock().unwrap() {

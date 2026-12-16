@@ -119,6 +119,42 @@ pub fn registry_writes_blocked() -> bool {
     std::env::var_os("PULSETRAY_NO_REGISTRY").is_some()
 }
 
+/// The exe a Run value starts: `"C:\x\PulseTray.exe" --minimized` (or unquoted, up to `.exe`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn run_target(value: &str) -> Option<String> {
+    let v = value.trim();
+    if let Some(rest) = v.strip_prefix('"') {
+        return rest.split('"').next().filter(|p| !p.is_empty()).map(str::to_string);
+    }
+    let end = v.to_ascii_lowercase().find(".exe")? + 4;
+    Some(v[..end].to_string())
+}
+
+/// Same file for Windows: case and slash direction do not matter.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn same_path(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    norm(a) == norm(b)
+}
+
+/// An update moved the exe to a new name (see `updater::settle_name`): the start-at-login entry follows, but only when
+/// it pointed at the old file, so another copy's entry is never taken over.
+#[cfg(windows)]
+pub fn follow_rename(identifier: &str, old: &Path, new: &Path) {
+    if registry_writes_blocked() {
+        return;
+    }
+    follow_rename_in(RUN_KEY, &value_name(identifier), old, new);
+}
+
+#[cfg(windows)]
+fn follow_rename_in(subkey: &str, name: &str, old: &Path, new: &Path) {
+    let Some(current) = read_in(subkey, name) else { return };
+    if run_target(&current).is_some_and(|t| same_path(&t, &old.to_string_lossy())) {
+        let _ = write_in(subkey, name, &run_value(new));
+    }
+}
+
 /// Enable (for the running exe) or disable. Returns the state afterwards.
 #[cfg(windows)]
 pub fn set_enabled(identifier: &str, enabled: bool) -> Result<bool, String> {
@@ -262,6 +298,16 @@ mod tests {
     #[cfg(windows)]
     use windows::Win32::System::Registry::{RegCreateKeyExW, RegDeleteKeyW, REG_OPTION_NON_VOLATILE};
 
+    #[test]
+    fn the_run_value_names_its_exe() {
+        assert_eq!(run_target(r#""C:\Users\A B\Downloads\PulseTray-1.0.25-portable.exe" --minimized"#).as_deref(),
+                   Some(r"C:\Users\A B\Downloads\PulseTray-1.0.25-portable.exe"));
+        assert_eq!(run_target(r"C:\x\PulseTray.EXE --minimized").as_deref(), Some(r"C:\x\PulseTray.EXE"));
+        assert_eq!(run_target(r#""""#), None);
+        assert!(same_path(r"C:\Users\a\PulseTray.exe", "c:/users/A/pulsetray.EXE"));
+        assert!(!same_path(r"C:\Users\a\PulseTray.exe", r"C:\Users\a\PulseTray-1.0.25-portable.exe"));
+    }
+
     #[cfg(windows)]
     #[test]
     fn only_the_released_app_uses_the_plain_name() {
@@ -308,6 +354,18 @@ mod tests {
         delete_in(&sub, "PulseTrayTest").unwrap();
         assert_eq!(read_in(&sub, "PulseTrayTest"), None);
         delete_in(&sub, "PulseTrayTest").unwrap(); // deleting twice is fine
+
+        // An update moved the exe to the plain name: the entry follows only when it pointed at the old file.
+        let (old, new) = (Path::new(r"C:\D\PulseTray-1.0.25-portable.exe"), Path::new(r"C:\D\PulseTray.exe"));
+        follow_rename_in(&sub, "PulseTrayTest", old, new);
+        assert_eq!(read_in(&sub, "PulseTrayTest"), None, "no entry: none is made");
+        write_in(&sub, "PulseTrayTest", &run_value(Path::new(r"C:\Other\PulseTray.exe"))).unwrap();
+        follow_rename_in(&sub, "PulseTrayTest", old, new);
+        assert_eq!(read_in(&sub, "PulseTrayTest").as_deref(), Some(r#""C:\Other\PulseTray.exe" --minimized"#), "another copy's entry stays");
+        write_in(&sub, "PulseTrayTest", &run_value(Path::new(r"c:\d\pulsetray-1.0.25-portable.EXE"))).unwrap();
+        follow_rename_in(&sub, "PulseTrayTest", old, new);
+        assert_eq!(read_in(&sub, "PulseTrayTest").as_deref(), Some(r#""C:\D\PulseTray.exe" --minimized"#));
+        delete_in(&sub, "PulseTrayTest").unwrap();
 
         unsafe {
             let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(sub_w.as_ptr()));
