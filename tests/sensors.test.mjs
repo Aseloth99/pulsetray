@@ -148,8 +148,9 @@ test("the offer only leads to the question in Settings; it downloads and starts 
   }
   const page = read("src/routes/+page.svelte");
   assert.match(page, /const n = sensorRequest\.n;\s+if \(n === seenRequest\) return;\s+seenRequest = n;\s+untrack\(\(\) => openSensorAsk\(sensorRequest\.kind\)\);/);
-  assert.match(page, /view = "settings";\s+await tick\(\);\s+sensorsEl\?\.scrollIntoView/);
-  assert.match(page, /<div class="row" bind:this=\{sensorsEl\}>/);
+  // Sensor Support is a row of Settings > General: that page opens, scrolled to the row
+  assert.match(page, /settingsPage = "general";\s+view = "settings";\s+await tick\(\);\s+sensorsEl\?\.scrollIntoView/);
+  assert.match(page, /<SettingRow bind:el=\{sensorsEl\} icon="sensors" title=\{tr\("lhm"\)\}/);
 });
 
 // ---- the question
@@ -296,6 +297,7 @@ const KEYS = [
   "lhmRunning", "lhmReadingOther", "lhmLegacy", "lhmDenied", "lhmDeniedOther", "lhmNotAnswering", "lhmNotFound",
   "lhmRemoveTitle", "lhmRemoveText", "lhmRemoveYes", "lhmKeep", "lhmRemoving", "lhmRemoved",
   "lhmErrNetwork", "lhmErrChecksum", "lhmErrExists", "lhmErrDeclined", "lhmErrDriver", "lhmErrUnsupported", "lhmErrFailed",
+  "lhmDesc",
 ];
 
 test("every text exists in Turkish and in English, and none is left over from the Temperatures tile", () => {

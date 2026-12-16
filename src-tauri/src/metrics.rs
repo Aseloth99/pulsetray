@@ -993,8 +993,10 @@ impl Sampler {
             c.wifi_present = c.wifi.is_some();
             c.wifi_probed = true;
         } else if !f.wifi && (!c.wifi_probed || tick % 30 == 3) {
-            // The tile is off, so `wifi` is not read, but Settings must still know whether the hardware is there.
-            c.wifi_present = wifi::read().is_some();
+            // The tile is off, so `wifi` is not read, but Settings must still know whether the hardware is there. Only
+            // the adapters are listed: the connection details need the location permission on Windows 11 24H2 and later
+            // (wifiaccess.rs), and asking for them without it makes Windows show its location prompt.
+            c.wifi_present = wifi::present();
             c.wifi_probed = true;
         }
         if tick % 5 == 1 || c.perf.0 == 0 || every {

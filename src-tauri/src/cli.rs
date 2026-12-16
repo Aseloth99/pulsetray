@@ -59,8 +59,8 @@ changed.",
                 ],
                 result: "Fields: time, interval_s, cpu (with limit {percent, flags, reasons}), memory, gpus (with \
 limit_reasons), npus, disks {read_bytes_per_s, write_bytes_per_s, active_percent, volumes, drives (with \
-temperature_c, thermal_throttle)}, network {down_bytes_per_s, up_bytes_per_s, adapter, wifi}, battery, system, \
-top_processes {cpu, ram, disk, gpu, npu}. Unknown values are null.",
+temperature_c, thermal_throttle)}, network {down_bytes_per_s, up_bytes_per_s, adapter, wifi (with \
+location_permission_needed)}, battery, system, top_processes {cpu, ram, disk, gpu, npu}. Unknown values are null.",
                 ..Command::new(
                     "snapshot",
                     "Everything PulseTray measures, right now: CPU, GPUs, NPUs, memory, disks with drive temperatures, \
@@ -564,10 +564,12 @@ fn network_json(m: &Metrics) -> Value {
             "adapter": text(&w.adapter),
             "radio_off": w.radio_off,
             "ssid": if w.connected { text(&w.ssid) } else { Value::Null },
-            "signal_percent": if w.connected { json!(w.signal) } else { Value::Null },
+            "signal_percent": if w.connected && !w.location_needed { json!(w.signal) } else { Value::Null },
             "receive_mbps": if w.connected { nonzero(w.rx_mbps as u64) } else { Value::Null },
             "transmit_mbps": if w.connected { nonzero(w.tx_mbps as u64) } else { Value::Null },
             "standard": if w.connected { text(&w.standard) } else { Value::Null },
+            // Windows 11 24H2+: the name, signal and networks around need location access for desktop apps (off here)
+            "location_permission_needed": w.location_needed,
         })
     });
     json!({

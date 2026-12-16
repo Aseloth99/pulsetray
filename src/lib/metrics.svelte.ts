@@ -110,6 +110,11 @@ export interface Wifi {
   networks: number;
   bestSsid: string;
   bestSignal: number;
+  /**
+   * Windows 11 24H2+ without location access for desktop apps: the name, signal, standard and the networks around are
+   * withheld (empty), the rates come from IP Helper. PulseTray never asks for the permission itself (wifiview.ts).
+   */
+  locationNeeded?: boolean;
 }
 
 export interface PingSample {

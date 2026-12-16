@@ -24,7 +24,10 @@
 
   const show = (row: string) => settings.shown("npu", row);
   const badgeKind = $derived(caps.badge("npu"));
-  const memLabel = (n: Npu) => (npuMem(n).shared ? tr("npuShared") : tr("npuDedicated"));
+  // Ayrıntılı görünümde değer "72.0 KB / 18 GB" halkanın yanındaki dar sütuna sığsın: GPU kutucuğu ve kompakt görünümle
+  // aynı kısa etiket ("Paylaşılan" / "Bellek"); uzun ad ("Paylaşılan bellek") değeri kesiyordu (gerçek Intel NPU, %150).
+  const memLabel = (n: Npu) => (npuMem(n).shared ? tr("sharedMem") : tr("npuMemory"));
+  const memTip = (n: Npu) => (npuMem(n).shared ? tr("npuShared") : tr("npuDedicated"));
 
   /** Header badge in the advanced view: the load (default) or the memory in use. */
   function badgeOf(n: Npu): string | undefined {
@@ -77,7 +80,7 @@
             <Kv label={tr("usage")} value={pc(npu.usage)} />
           {/if}
           {#if mm.total > 0 && show("memory")}
-            <Kv label={memLabel(npu)} value="{bytes(mm.used)} / {bytes(mm.total, 0)}" />
+            <Kv label={memLabel(npu)} value="{bytes(mm.used)} / {bytes(mm.total, 0)}" title="{memTip(npu)}: {bytes(mm.used)} / {bytes(mm.total, 0)}" />
           {/if}
         </div>
       </div>

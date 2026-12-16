@@ -89,6 +89,12 @@ class Caps {
       for (const [id, , why] of GPU_FIELDS) if (!this.gpuSeen.has(id)) next[`gpu.${id}`] = why;
     }
 
+    // Windows 11 24H2+ withholds the Wi-Fi name, signal and standard without location access for desktop apps (a
+    // fact the backend reports, not a missing reading: no hold). The rate stays: it comes from IP Helper then.
+    if (m.wifi?.locationNeeded) {
+      for (const id of ["ssid", "signal", "standard"]) next[`wifi.${id}`] = "capWifiLocation";
+    }
+
     const hw = store.hw;
     if (hw) {
       if (!hw.cpuL2Kb && !hw.cpuL3Kb) next["cpu.cache"] = "capNotReported";

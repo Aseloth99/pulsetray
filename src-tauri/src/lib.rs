@@ -31,6 +31,7 @@ mod updater;
 mod updatestate;
 mod usage;
 mod wifi;
+mod wifiaccess;
 
 use hardware::Hardware;
 use history::{History, HistoryDto, TopAppsDto};
@@ -383,6 +384,18 @@ fn open_site(url: String) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let wide: Vec<u16> = url.trim().encode_utf16().chain(std::iter::once(0)).collect();
     let r = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL) };
+    r.0 as isize > 32
+}
+
+/// The Wi-Fi tile's "Open Location Settings": Windows' Settings > Privacy & security > Location, where "Let desktop apps
+/// access your location" lets the network name and signal through (wifiaccess.rs). A fixed address; nothing comes from
+/// the page. PulseTray itself never asks for the permission.
+#[tauri::command]
+fn open_location_settings() -> bool {
+    use windows::core::w;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let r = unsafe { ShellExecuteW(None, w!("open"), w!("ms-settings:privacy-location"), None, None, SW_SHOWNORMAL) };
     r.0 as isize > 32
 }
 
@@ -1118,6 +1131,9 @@ fn show_popup(app: &AppHandle, anchor: Option<(f64, f64)>) {
     }
     let _ = w.show();
     let _ = w.set_focus();
+    // The location switch may have changed while the popup was closed (its Wi-Fi tile offers Windows' settings for it):
+    // the next Wi-Fi read asks the registry anew.
+    wifiaccess::recheck();
     // The UI starts every visit on the main view and re-measures its layout.
     let _ = app.emit("popup-shown", ());
     if settle {
@@ -1984,6 +2000,7 @@ pub fn run() {
             set_auto_check,
             get_notice,
             open_site,
+            open_location_settings,
             set_pinned,
             set_hotkey_enabled,
             set_language,

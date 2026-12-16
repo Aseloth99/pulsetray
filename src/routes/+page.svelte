@@ -58,8 +58,24 @@
   import { tileCopyText, type TileAction } from "#lib/tilemenu.ts";
   import { parsePort, setupStep, setupErrorKey, statusLine } from "#lib/sensors.ts";
   import { sensorRequest } from "#lib/sensorrequest.svelte.ts";
+  import SettingsNav from "#lib/SettingsNav.svelte";
+  import SettingGroup from "#lib/SettingGroup.svelte";
+  import SettingRow from "#lib/SettingRow.svelte";
+  import { FIRST_PAGE, navCompact, pageDef, type SettingsPage } from "#lib/settingspages.ts";
 
   let view = $state<"main" | "settings" | "battery" | "update">("main");
+  /** The Settings page on screen (settingspages.ts). Every visit of the popup starts again on the first one. */
+  let settingsPage = $state<SettingsPage>(FIRST_PAGE);
+  /** Width of the Settings area: a narrow popup keeps only the sidebar's icons. */
+  let settingsW = $state(0);
+  const compactNav = $derived(navCompact(settingsW));
+  /** The scrolling page area: a new page starts at its top. */
+  let paneEl = $state<HTMLElement>();
+  function openPage(id: SettingsPage) {
+    if (settingsPage === id) return;
+    settingsPage = id;
+    if (paneEl) paneEl.scrollTop = 0;
+  }
   type Notice = { id: string; text: string; url: string; level: string };
   /** Announcement from macik.com.tr; nothing is shown until the server sends one and until it is dismissed. */
   let notice = $state<Notice | null>(null);
@@ -491,7 +507,8 @@
   $effect(() => {
     // The live preview in "Customize" shows the tile too, so its data is measured while that panel is open.
     const on = (id: TileId) =>
-      (view === "main" && settings.tiles.some((t) => t.id === id && t.visible)) || (view === "settings" && openDetail === id);
+      (view === "main" && settings.tiles.some((t) => t.id === id && t.visible)) ||
+      (view === "settings" && settingsPage === "modules" && openDetail === id);
     invoke("set_features", {
       processes: on("processes"),
       gpu: on("gpu"),
@@ -603,6 +620,8 @@
     untrack(() => openSensorAsk(sensorRequest.kind));
   });
   async function openSensorAsk(kind: "install" | "migrate") {
+    // Sensor Support is on Settings > General
+    settingsPage = "general";
     view = "settings";
     await tick();
     sensorsEl?.scrollIntoView({ block: "center" });
@@ -626,15 +645,15 @@
   $effect(() => {
     invoke("set_alerts", { config: { ...$state.snapshot(settings.alerts), lang: settings.lang } }).catch(() => {});
   });
-  type AlertRow = { id: "disk" | "memory" | "temp" | "health" | "hog"; label: Key; sub: Key; choice?: Choice };
+  type AlertRow = { id: "disk" | "memory" | "temp" | "health" | "hog"; icon: string; label: Key; sub: Key; choice?: Choice };
   type Choice = { key: "diskPct" | "gpuTemp" | "hogPct"; label: Key; options: number[]; text: (v: number) => string };
   const pctText = (v: number) => pcText(v);
   const ALERT_ROWS: AlertRow[] = [
-    { id: "disk", label: "alertDisk", sub: "alertDiskSub", choice: { key: "diskPct", label: "alertDiskPct", options: DISK_PCTS, text: pctText } },
-    { id: "memory", label: "alertMemory", sub: "alertMemorySub" },
-    { id: "temp", label: "alertTemp", sub: "alertTempSub", choice: { key: "gpuTemp", label: "alertGpuTemp", options: GPU_TEMPS, text: (v) => `${v} °C` } },
-    { id: "health", label: "alertHealth", sub: "alertHealthSub" },
-    { id: "hog", label: "alertHog", sub: "alertHogSub", choice: { key: "hogPct", label: "alertHogPct", options: HOG_PCTS, text: pctText } },
+    { id: "disk", icon: "disk", label: "alertDisk", sub: "alertDiskSub", choice: { key: "diskPct", label: "alertDiskPct", options: DISK_PCTS, text: pctText } },
+    { id: "memory", icon: "memory", label: "alertMemory", sub: "alertMemorySub" },
+    { id: "temp", icon: "sensors", label: "alertTemp", sub: "alertTempSub", choice: { key: "gpuTemp", label: "alertGpuTemp", options: GPU_TEMPS, text: (v) => `${v} °C` } },
+    { id: "health", icon: "heart", label: "alertHealth", sub: "alertHealthSub" },
+    { id: "hog", icon: "cpu", label: "alertHog", sub: "alertHogSub", choice: { key: "hogPct", label: "alertHogPct", options: HOG_PCTS, text: pctText } },
   ];
   // Desktop mini gauge: this window owns the settings, Rust shows / places the gauge window (hud.rs).
   $effect(() => {
@@ -884,6 +903,7 @@
     const unResizeEnd = listen("resize-ended", () => endResize());
     const unShown = listen("popup-shown", () => {
       view = "main";
+      settingsPage = FIRST_PAGE;
       shownCount++;
       settleAfterShow();
       (document.activeElement as HTMLElement | null)?.blur?.();
@@ -984,6 +1004,7 @@
       settings.toggle(settings.advanced ? "advanced" : "classic", menu.id);
       return;
     }
+    settingsPage = "modules";
     view = "settings";
     await tick();
     modulesEl?.scrollIntoView({ block: "start" });
@@ -1183,585 +1204,617 @@
       <h1 class="grow">{tr("settings")}</h1>
     </header>
 
-    <main class="settings" in:fly={viewSlide()}>
-      <section class="card">
-        <h3>{tr("appearance")}</h3>
-        <div class="row">
-          <span>{tr("theme")}</span>
-          <div class="seg">
-            {#each themes as [id, key] (id)}
-              <button
-                class:on={settings.theme === id}
-                onclick={() => {
-                  if (settings.theme === id) return;
-                  settings.theme = id;
-                  settings.save();
-                }}>{tr(key)}</button
-              >
-            {/each}
-          </div>
-        </div>
-        <div class="row style-row">
-          <span use:tip={tr("styleTip")}>{tr("style")}</span>
-          <div class="seg wrap" role="group" aria-label={tr("style")}>
-            {#each STYLE_MODES as id (id)}
-              <button
-                class:on={settings.style === id}
-                aria-pressed={settings.style === id}
-                onclick={() => {
-                  if (settings.style === id) return;
-                  settings.style = id;
-                  settings.save();
-                }}>{tr(styleKey[id])}</button
-              >
-            {/each}
-          </div>
-        </div>
-        <div class="row style-row">
-          <span>{tr("language")}</span>
-          <div class="seg wrap" role="group" aria-label={tr("language")}>
-            {#each LANG_PREFS as id (id)}
-              <button
-                class:on={settings.langPref === id}
-                aria-pressed={settings.langPref === id}
-                onclick={() => {
-                  if (settings.langPref === id) return;
-                  settings.langPref = id;
-                  settings.save();
-                }}>{langChoiceLabel(id, tr("langAuto"), SYSTEM_LANG)}</button
-              >
-            {/each}
-          </div>
-        </div>
-        <div class="row">
-          <span use:tip={tr("trayIconTip")}>{tr("trayIcon")}</span>
-          <div class="seg">
-            {#each TRAY_ICONS as id (id)}
-              <button
-                class:on={settings.trayIcon === id}
-                onclick={() => {
-                  settings.trayIcon = id;
-                  settings.save();
-                }}>{tr(trayIconKey[id])}</button
-              >
-            {/each}
-          </div>
-        </div>
-        <div class="row">
-          <span use:tip={tr("chartHistoryTip")}>{tr("chartHistory")}</span>
-          <div class="seg">
-            {#each HISTORY_CHOICES as secs (secs)}
-              <button
-                class:on={settings.historySecs === secs}
-                onclick={() => {
-                  settings.historySecs = secs;
-                  settings.save();
-                }}>{tr(historyKey[secs])}</button
-              >
-            {/each}
-          </div>
-        </div>
-      </section>
-
-      <section class="card" bind:this={modulesEl}>
-        <div class="row">
-          <h3>{tr("modules")}</h3>
-          <div class="seg" role="tablist" aria-label={tr("modules")}>
-            {#each [["classic", "viewClassic"], ["advanced", "viewAdvanced"]] as [id, key] (id)}
-              <button
-                class:on={modTab === id}
-                role="tab"
-                aria-selected={modTab === id}
-                onclick={() => {
-                  modTab = id as ViewMode;
-                  openDetail = null;
-                }}>{tr(key as Key)}</button
-              >
-            {/each}
-          </div>
-        </div>
-        <p class="sub hint">{tr("modulesHint")}</p>
-        {#each settings.tileSets[modTab] as tile, i (tile.id)}
-          {#if !unlisted(tile.id)}
-          {@const missingHw = absent(tile.id)}
-          <div class="row mod">
-            <button
-              class="switch"
-              class:on={tile.visible}
-              role="switch"
-              aria-checked={tile.visible}
-              aria-label={tr(tileKey[tile.id])}
-              onclick={() => settings.toggle(modTab, tile.id)}><i></i></button
-            >
-            <span class="grow">
-              <Icon name={tile.id} size={14} />
-              <span class="name">
-                {tr(tileKey[tile.id])}
-                {#if missingHw}<small>{tr(missingHw)}</small>{/if}
-              </span>
-            </span>
-            {#if DETAIL[tile.id] && modTab === "advanced"}
-              <button
-                class="icon-btn sm"
-                class:pinned={openDetail === tile.id}
-                aria-expanded={openDetail === tile.id}
-                aria-label={tr("detailOpen")}
-                use:tip={tr("detailOpen")}
-                onclick={() => (openDetail = openDetail === tile.id ? null : tile.id)}
-              >
-                <Icon name="sliders" size={14} />
-              </button>
-            {/if}
-            <button class="icon-btn sm" disabled={tile.id === listed[0]} onclick={() => settings.move(modTab, i, -1, unlisted)}>
-              <Icon name="up" size={14} />
-            </button>
-            <button
-              class="icon-btn sm"
-              disabled={tile.id === listed[listed.length - 1]}
-              onclick={() => settings.move(modTab, i, 1, unlisted)}
-            >
-              <Icon name="down" size={14} />
-            </button>
-          </div>
-          {#if openDetail === tile.id && DETAIL[tile.id] && modTab === "advanced"}
-            {@const def = DETAIL[tile.id]}
-            {@const lost = caps.gone(tile.id, tr)}
-            {@const rowStates = def.rows.map(([id]) => caps.rowChip(tile.id, id))}
-            <div class="detail">
-              <!-- The tile as it looks with the current choices, live, so nobody has to go back to the main view. -->
-              <div class="dprev">
-                <span class="dl">{tr("detailPreview")}</span>
-                <div class="dprev-card">
-                  {#if m}
-                    {@render tileOf(tile.id, m, true, 0, () => {})}
-                  {:else}
-                    <p class="empty">{tr("waiting")}</p>
-                  {/if}
-                </div>
-              </div>
-              <div class="dopts">
-              <p class="sub">{tr("detailHint")}</p>
-              <span class="dl">{tr("detailRows")}</span>
-              <div class="chips">
-                {#each def.rows as [id, key] (id)}
-                  {@const why = caps.why(tile.id, id)}
-                  {@const state = caps.rowChip(tile.id, id)}
-                  <!-- "elsewhere": on, but the card leaves it out because the badge (or another row) shows it -->
-                  <button
-                    class="chip"
-                    class:on={!why && settings.shown(tile.id, id)}
-                    class:off={why}
-                    class:elsewhere={state === "badge" || state === "covered"}
-                    aria-pressed={!why && settings.shown(tile.id, id)}
-                    aria-disabled={!!why}
-                    use:tip={rowChipTip(tile.id, id, state)}
-                    onclick={() => !why && settings.toggleRow(tile.id, id)}
-                    >{#if state === "badge"}<i class="where pill" aria-hidden="true"></i>{:else if state === "covered"}<i
-                        class="where list"
-                        aria-hidden="true"
-                      ></i>{/if}{tr(key)}</button
-                  >
-                {/each}
-              </div>
-              <!-- what the two marks mean, while a chip has one (the tooltips say more) -->
-              {#if rowStates.includes("badge")}
-                <p class="chipnote"><i class="where pill" aria-hidden="true"></i>{tr("rowInBadgeNote")}</p>
-              {/if}
-              {#if rowStates.includes("covered")}
-                <p class="chipnote"><i class="where list" aria-hidden="true"></i>{tr("rowCoveredNote")}</p>
-              {/if}
-              {#if def.badges}
-                <span class="dl">{tr("detailBadge")}</span>
-                <div class="chips" role="radiogroup" aria-label={tr("detailBadge")}>
-                  {#each def.badges as [id, key] (id)}
-                    {@const why = caps.why(tile.id, id)}
+    <!-- The family's Settings layout (after Lumina 1.3): pages in a sidebar, on each page groups of rows (icon, title,
+         one line of description, the control on the right). settingspages.ts lists the pages. -->
+    <div class="sbody" bind:clientWidth={settingsW} in:fly={viewSlide()}>
+      <SettingsNav page={settingsPage} compact={compactNav} {version} onselect={openPage} />
+      <main class="settings spane" bind:this={paneEl} aria-label={tr(pageDef(settingsPage).label)}>
+        {#if settingsPage === "general"}
+          <div class="spage">
+            <h2 class="ptitle">{tr("general")}</h2>
+            <SettingGroup>
+              <SettingRow icon="globe" title={tr("language")} desc={tr("languageDesc")}>
+                <div class="seg wrap" role="group" aria-label={tr("language")}>
+                  {#each LANG_PREFS as id (id)}
                     <button
-                      class="chip"
-                      class:on={caps.badge(tile.id) === id}
-                      class:off={why}
-                      role="radio"
-                      aria-checked={caps.badge(tile.id) === id}
-                      aria-disabled={!!why}
-                      use:tip={why ? tr(why) : ""}
-                      onclick={() => !why && settings.setBadge(tile.id, id)}>{tr(key)}</button
+                      class:on={settings.langPref === id}
+                      aria-pressed={settings.langPref === id}
+                      onclick={() => {
+                        if (settings.langPref === id) return;
+                        settings.langPref = id;
+                        settings.save();
+                      }}>{langChoiceLabel(id, tr("langAuto"), SYSTEM_LANG)}</button
                     >
                   {/each}
                 </div>
-              {/if}
-              {#if def.charts}
-                <span class="dl">{tr("detailChart")}</span>
-                <div class="chips" role="group" aria-label={tr("detailChart")} use:tip={tr("detailChartHint")}>
-                  {#each def.charts as [id, key] (id)}
-                    {@const why = caps.why(tile.id, id)}
-                    {#if id === "none"}
-                      <button
-                        class="chip"
-                        class:on={caps.charts(tile.id).length === 0}
-                        role="checkbox"
-                        aria-checked={caps.charts(tile.id).length === 0}
-                        onclick={() => caps.clearCharts(tile.id)}>{tr(key)}</button
-                      >
-                    {:else}
-                      <button
-                        class="chip"
-                        class:on={caps.hasChart(tile.id, id)}
-                        class:off={why}
-                        role="checkbox"
-                        aria-checked={caps.hasChart(tile.id, id)}
-                        aria-disabled={!!why}
-                        use:tip={why ? tr(why) : ""}
-                        onclick={() => !why && caps.toggleChart(tile.id, id)}>{tr(key)}</button
-                      >
-                    {/if}
-                  {/each}
-                </div>
-                {#if caps.charts(tile.id).length > 1}
-                  {@const order = caps.charts(tile.id)}
-                  <span class="dl">{tr("chartOrder")}</span>
-                  <ol class="order">
-                    {#each order as id, n (id)}
-                      <li>
-                        <span class="oname">{tr(def.charts.find(([o]) => o === id)?.[1] ?? "detailChart")}</span>
-                        <button
-                          class="icon-btn sm"
-                          disabled={n === 0}
-                          aria-label={tr("moveEarlier")}
-                          use:tip={tr("moveEarlier")}
-                          onclick={() => caps.moveChart(tile.id, id, -1)}><Icon name="up" size={12} /></button
-                        >
-                        <button
-                          class="icon-btn sm"
-                          disabled={n === order.length - 1}
-                          aria-label={tr("moveLater")}
-                          use:tip={tr("moveLater")}
-                          onclick={() => caps.moveChart(tile.id, id, 1)}><Icon name="down" size={12} /></button
-                        >
-                      </li>
-                    {/each}
-                  </ol>
-                {/if}
-              {/if}
-              {#each def.picks ?? [] as p (p.id)}
-                <span class="dl">{tr(p.label)}</span>
-                <div class="chips" role="radiogroup" aria-label={tr(p.label)}>
-                  {#each p.options as [id, key] (id)}
-                    <button
-                      class="chip"
-                      class:on={settings.pickOf(tile.id, p.id) === id}
-                      role="radio"
-                      aria-checked={settings.pickOf(tile.id, p.id) === id}
-                      use:tip={key === "lenAuto" ? tr("lenAutoTip") : ""}
-                      onclick={() => settings.setPick(tile.id, p.id, id)}>{tr(key)}</button
-                    >
-                  {/each}
-                </div>
-              {/each}
-              {#if lost.length}
-                <div class="capnote">
-                  <span>{tr("capNote")}</span>
-                  {#each lost as g (g.why)}
-                    <span><b>{g.labels.join(", ")}:</b> {tr(g.why)}</span>
-                  {/each}
-                </div>
-              {/if}
-              <button class="small-btn wide" onclick={() => settings.resetDetail(tile.id)}>{tr("detailReset")}</button>
-              </div>
-            </div>
-          {/if}
-          {/if}
-        {/each}
-      </section>
-
-      {#if pingOn}
-        <section class="card">
-          <h3>{tr("pingTargets")}</h3>
-          <p class="sub hint">{tr("pingHint")}</p>
-          {#each settings.pingTargets as t (t)}
-            <div class="row mod">
-              <span class="grow">{t === "gateway" ? tr("gateway") : t}</span>
-              <button class="icon-btn sm" onclick={() => removeTarget(t)}><Icon name="x" size={14} /></button>
-            </div>
-          {/each}
-          {#if settings.pingTargets.length < 6}
-            <form
-              class="row add"
-              onsubmit={(e) => {
-                e.preventDefault();
-                addTarget();
-              }}
-            >
-              <input bind:value={pingInput} placeholder={tr("hostPlaceholder")} maxlength="60" spellcheck="false" />
-              <button class="small-btn" type="submit">{tr("addTarget")}</button>
-            </form>
-          {/if}
-          <button class="small-btn wide" onclick={resetTargets}>{tr("resetTargets")}</button>
-        </section>
-      {/if}
-
-      <section class="card">
-        <h3>{tr("hudTitle")}</h3>
-        <div class="row">
-          <span class="grow" use:tip={tr("hudTip")}>{tr("hudOn")}</span>
-          <button
-            class="switch"
-            class:on={settings.hud.on}
-            role="switch"
-            aria-checked={settings.hud.on}
-            aria-label={tr("hudOn")}
-            onclick={() => setHud({ on: !settings.hud.on })}><i></i></button
-          >
-        </div>
-        {#if settings.hud.on}
-          <div class="row">
-            <span>{tr("hudItems")}</span>
-            <div class="seg wrap">
-              {#each HUD_ITEMS as id (id)}
-                <button class:on={settings.hud.items.includes(id)} onclick={() => toggleHud(id)}>{hudLabel(id)}</button>
-              {/each}
-            </div>
-          </div>
-          {#if hudRows.length > 1}
-            <div class="row">
-              <span use:tip={tr("hudOrderTip")}>{tr("hudOrder")}</span>
-              <div class="hud-order">
-                {#each hudRows as id, i (id)}
-                  <span class="chip">
-                    <button
-                      type="button"
-                      disabled={i === 0}
-                      aria-label={`${hudLabel(id)}: ${tr("hudEarlier")}`}
-                      onclick={() => moveHud(id, -1)}>‹</button
-                    >{hudLabel(id)}<button
-                      type="button"
-                      disabled={i === hudRows.length - 1}
-                      aria-label={`${hudLabel(id)}: ${tr("hudLater")}`}
-                      onclick={() => moveHud(id, 1)}>›</button
-                    >
-                  </span>
-                {/each}
-              </div>
-            </div>
-          {/if}
-          {#if settings.hud.items.includes("fps")}
-            <p class="sub hint">{tr("fpsHint")}</p>
-            {#if settings.hud.hideFullscreen}<p class="sub hint">{tr("fpsHideFsHint")}</p>{/if}
-            {#if m?.fps?.error}<p class="sub warnline">{tr(m.fps.error === "denied" ? "fpsDenied" : "fpsFailed")}</p>{/if}
-          {/if}
-          <div class="row">
-            <span>{tr("hudOpacity")}</span>
-            <div class="seg">
-              {#each HUD_OPACITY as op (op)}
-                <button class:on={Math.abs(settings.hud.opacity - op) < 0.01} onclick={() => setHud({ opacity: op })}
-                  >{pcText(Math.round(op * 100))}</button
+              </SettingRow>
+              <SettingRow icon="power" title={tr("autostart")} desc={tr("autostartDesc")}>
+                <button
+                  class="switch"
+                  class:on={autostart}
+                  role="switch"
+                  aria-checked={autostart}
+                  aria-label={tr("autostart")}
+                  onclick={() => setAutostart(!autostart)}><i></i></button
                 >
-              {/each}
-            </div>
-          </div>
-          <div class="row">
-            <span class="grow" use:tip={tr("hudLockedTip")}>{tr("hudLocked")}</span>
-            <button
-              class="switch"
-              class:on={settings.hud.locked}
-              role="switch"
-              aria-checked={settings.hud.locked}
-              aria-label={tr("hudLocked")}
-              onclick={() => setHud({ locked: !settings.hud.locked })}><i></i></button
-            >
-          </div>
-          <div class="row">
-            <span class="grow">{tr("hudHideFs")}</span>
-            <button
-              class="switch"
-              class:on={settings.hud.hideFullscreen}
-              role="switch"
-              aria-checked={settings.hud.hideFullscreen}
-              aria-label={tr("hudHideFs")}
-              onclick={() => setHud({ hideFullscreen: !settings.hud.hideFullscreen })}><i></i></button
-            >
-          </div>
-        {/if}
-      </section>
+              </SettingRow>
+              <SettingRow icon="keyboard" title={tr("hotkey")} keys={["Ctrl", "Alt", "P"]} desc={tr("hotkeyDesc")} tip={tr("hotkeyTip")}>
+                <button
+                  class="switch"
+                  class:on={settings.hotkey}
+                  role="switch"
+                  aria-checked={settings.hotkey}
+                  aria-label={tr("hotkey")}
+                  onclick={() => {
+                    settings.hotkey = !settings.hotkey;
+                    settings.save();
+                  }}><i></i></button
+                >
+                {#snippet body()}
+                  {#if settings.hotkey && !hotkeyOk}<p class="sub warnline">{tr("hotkeyBusy")}</p>{/if}
+                {/snippet}
+              </SettingRow>
+            </SettingGroup>
 
-      <section class="card">
-        <h3>{tr("alertsTitle")}</h3>
-        <p class="sub hint">{tr("alertsHint")}</p>
-        {#each ALERT_ROWS as a (a.id)}
-          {@const on = settings.alerts[a.id]}
-          <div class="row">
-            <span class="grow name2">
-              {tr(a.label)}
-              <small>{tr(a.sub)}</small>
-            </span>
-            <button
-              class="switch"
-              class:on
-              role="switch"
-              aria-checked={on}
-              aria-label={tr(a.label)}
-              onclick={() => settings.setAlerts({ [a.id]: !on } as Partial<AlertSettings>)}><i></i></button
-            >
+            <SettingGroup caption={tr("measuring")}>
+              <SettingRow icon="disk" title={tr("diskMonitor")} desc={tr("diskMonitorHint")}>
+                <button
+                  class="switch"
+                  class:on={settings.diskMonitor}
+                  role="switch"
+                  aria-checked={settings.diskMonitor}
+                  aria-label={tr("diskMonitor")}
+                  onclick={() => {
+                    settings.diskMonitor = !settings.diskMonitor;
+                    settings.save();
+                  }}><i></i></button
+                >
+              </SettingRow>
+              <SettingRow bind:el={sensorsEl} icon="sensors" title={tr("lhm")} desc={tr("lhmDesc")} tip={tr("lhmHint")}>
+                <button
+                  class="switch"
+                  class:on={settings.lhm || (lhmAsk !== null && lhmAsk !== "remove")}
+                  role="switch"
+                  aria-checked={settings.lhm}
+                  aria-label={tr("lhm")}
+                  disabled={lhmBusy}
+                  onclick={toggleLhm}><i></i></button
+                >
+                {#snippet body()}
+                  <!-- Nothing is downloaded, installed or removed before this is answered (the app's own question, no
+                       Windows message box); Windows' own administrator prompt comes only after the yes. -->
+                  {#if lhmAsk}
+                    {@const remove = lhmAsk === "remove"}
+                    {@const title = { install: "lhmInstallTitle", migrate: "lhmMigrateTitle", repair: "lhmRepairTitle", remove: "lhmRemoveTitle" } as const}
+                    {@const text = { install: "lhmInstallText", migrate: "lhmMigrateText", repair: "lhmRepairText", remove: "lhmRemoveText" } as const}
+                    {@const yes = { install: "lhmInstallYes", migrate: "lhmMigrate", repair: "lhmRepair", remove: "lhmRemoveYes" } as const}
+                    <div class="ask" role="alertdialog" aria-labelledby="lhm-ask-title" aria-describedby="lhm-ask-text">
+                      <b id="lhm-ask-title">{tr(title[lhmAsk])}</b>
+                      <p class="sub" id="lhm-ask-text">{tr(text[lhmAsk])}</p>
+                      {#if lhmAsk === "install"}<p class="sub">{tr("lhmInstallNote").replace("{n}", String(settings.lhmPort))}</p>{/if}
+                      {#if lhmBusy}<p class="sub working">{tr(remove ? "lhmRemoving" : "lhmInstalling")}</p>{/if}
+                      <div class="ask-btns">
+                        <button class="small-btn" disabled={lhmBusy} onclick={cancelLhm}>{tr(remove ? "lhmKeep" : "lhmCancel")}</button>
+                        <button class="small-btn go" disabled={lhmBusy} onclick={confirmLhm}>{tr(yes[lhmAsk])}</button>
+                      </div>
+                    </div>
+                  {/if}
+                  {#if lhmMsg}<p class="sub" class:warnline={lhmMsg.bad}>{lhmMsg.text}</p>{/if}
+                  {#if lhmLine}
+                    {@const act = { install: "lhmInstallBtn", migrate: "lhmMigrate", repair: "lhmRepair" } as const}
+                    <div class="row lhm-line">
+                      <span class="sub grow" class:warnline={lhmLine.bad}>{tr(lhmLine.key)}</span>
+                      {#if lhmLine.action}
+                        {@const action = lhmLine.action}
+                        <button class="small-btn" disabled={lhmBusy} onclick={() => lhmAction(action)}>{tr(act[action])}</button>
+                      {/if}
+                    </div>
+                  {/if}
+                  {#if settings.lhm}
+                    <div class="row choice">
+                      <span class="sub">{tr("lhmPort")}</span>
+                      <input
+                        class="port"
+                        inputmode="numeric"
+                        maxlength="5"
+                        spellcheck="false"
+                        aria-label={tr("lhmPort")}
+                        value={settings.lhmPort}
+                        onchange={setLhmPort}
+                      />
+                    </div>
+                  {/if}
+                {/snippet}
+              </SettingRow>
+            </SettingGroup>
           </div>
-          {#if on && a.choice}
-            {@const c = a.choice}
-            <div class="row choice">
-              <span class="sub">{tr(c.label)}</span>
-              <div class="seg">
-                {#each c.options as v (v)}
+        {:else if settingsPage === "appearance"}
+          <div class="spage">
+            <h2 class="ptitle">{tr("appearance")}</h2>
+            <SettingGroup>
+              <SettingRow icon="contrast" title={tr("theme")} desc={tr("themeDesc")}>
+                <div class="seg wrap" role="group" aria-label={tr("theme")}>
+                  {#each themes as [id, key] (id)}
+                    <button
+                      class:on={settings.theme === id}
+                      aria-pressed={settings.theme === id}
+                      onclick={() => {
+                        if (settings.theme === id) return;
+                        settings.theme = id;
+                        settings.save();
+                      }}>{tr(key)}</button
+                    >
+                  {/each}
+                </div>
+              </SettingRow>
+              <SettingRow icon="layers" title={tr("style")} desc={tr("styleDesc")} tip={tr("styleTip")}>
+                <div class="seg wrap" role="group" aria-label={tr("style")}>
+                  {#each STYLE_MODES as id (id)}
+                    <button
+                      class:on={settings.style === id}
+                      aria-pressed={settings.style === id}
+                      onclick={() => {
+                        if (settings.style === id) return;
+                        settings.style = id;
+                        settings.save();
+                      }}>{tr(styleKey[id])}</button
+                    >
+                  {/each}
+                </div>
+              </SettingRow>
+            </SettingGroup>
+            <SettingGroup>
+              <SettingRow icon="tray" title={tr("trayIcon")} desc={tr("trayIconTip")}>
+                <div class="seg wrap" role="group" aria-label={tr("trayIcon")}>
+                  {#each TRAY_ICONS as id (id)}
+                    <button
+                      class:on={settings.trayIcon === id}
+                      aria-pressed={settings.trayIcon === id}
+                      onclick={() => {
+                        settings.trayIcon = id;
+                        settings.save();
+                      }}>{tr(trayIconKey[id])}</button
+                    >
+                  {/each}
+                </div>
+              </SettingRow>
+              <SettingRow icon="history" title={tr("chartHistory")} desc={tr("chartHistoryDesc")} tip={tr("chartHistoryTip")}>
+                <div class="seg wrap" role="group" aria-label={tr("chartHistory")}>
+                  {#each HISTORY_CHOICES as secs (secs)}
+                    <button
+                      class:on={settings.historySecs === secs}
+                      aria-pressed={settings.historySecs === secs}
+                      onclick={() => {
+                        settings.historySecs = secs;
+                        settings.save();
+                      }}>{tr(historyKey[secs])}</button
+                    >
+                  {/each}
+                </div>
+              </SettingRow>
+            </SettingGroup>
+          </div>
+        {:else if settingsPage === "modules"}
+          <div class="spage" bind:this={modulesEl}>
+            <div class="phead">
+              <h2 class="ptitle">{tr("modules")}</h2>
+              <div class="seg" role="tablist" aria-label={tr("modules")}>
+                {#each [["classic", "viewClassic"], ["advanced", "viewAdvanced"]] as [id, key] (id)}
                   <button
-                    class:on={settings.alerts[c.key] === v}
-                    onclick={() => settings.setAlerts({ [c.key]: v } as Partial<AlertSettings>)}>{c.text(v)}</button
+                    class:on={modTab === id}
+                    role="tab"
+                    aria-selected={modTab === id}
+                    onclick={() => {
+                      modTab = id as ViewMode;
+                      openDetail = null;
+                    }}>{tr(key as Key)}</button
                   >
                 {/each}
               </div>
             </div>
-          {/if}
-        {/each}
-      </section>
+            <p class="pdesc">{tr("modulesHint")}</p>
+            <SettingGroup>
+              {#each settings.tileSets[modTab] as tile, i (tile.id)}
+                {#if !unlisted(tile.id)}
+                {@const missingHw = absent(tile.id)}
+                <SettingRow icon={tile.id} title={tr(tileKey[tile.id])} desc={missingHw ? tr(missingHw) : ""}>
+                  {#if DETAIL[tile.id] && modTab === "advanced"}
+                    <button
+                      class="icon-btn sm"
+                      class:pinned={openDetail === tile.id}
+                      aria-expanded={openDetail === tile.id}
+                      aria-label={tr("detailOpen")}
+                      use:tip={tr("detailOpen")}
+                      onclick={() => (openDetail = openDetail === tile.id ? null : tile.id)}
+                    >
+                      <Icon name="sliders" size={14} />
+                    </button>
+                  {/if}
+                  <button
+                    class="icon-btn sm"
+                    aria-label={tr("moveEarlier")}
+                    disabled={tile.id === listed[0]}
+                    onclick={() => settings.move(modTab, i, -1, unlisted)}
+                  >
+                    <Icon name="up" size={14} />
+                  </button>
+                  <button
+                    class="icon-btn sm"
+                    aria-label={tr("moveLater")}
+                    disabled={tile.id === listed[listed.length - 1]}
+                    onclick={() => settings.move(modTab, i, 1, unlisted)}
+                  >
+                    <Icon name="down" size={14} />
+                  </button>
+                  <button
+                    class="switch"
+                    class:on={tile.visible}
+                    role="switch"
+                    aria-checked={tile.visible}
+                    aria-label={tr(tileKey[tile.id])}
+                    onclick={() => settings.toggle(modTab, tile.id)}><i></i></button
+                  >
+                </SettingRow>
+                {#if openDetail === tile.id && DETAIL[tile.id] && modTab === "advanced"}
+                  {@const def = DETAIL[tile.id]}
+                  {@const lost = caps.gone(tile.id, tr)}
+                  {@const rowStates = def.rows.map(([id]) => caps.rowChip(tile.id, id))}
+                  <div class="detail">
+                    <!-- The tile as it looks with the current choices, live, so nobody has to go back to the main view. -->
+                    <div class="dprev">
+                      <span class="dl">{tr("detailPreview")}</span>
+                      <div class="dprev-card">
+                        {#if m}
+                          {@render tileOf(tile.id, m, true, 0, () => {})}
+                        {:else}
+                          <p class="empty">{tr("waiting")}</p>
+                        {/if}
+                      </div>
+                    </div>
+                    <div class="dopts">
+                    <p class="sub">{tr("detailHint")}</p>
+                    <span class="dl">{tr("detailRows")}</span>
+                    <div class="chips">
+                      {#each def.rows as [id, key] (id)}
+                        {@const why = caps.why(tile.id, id)}
+                        {@const state = caps.rowChip(tile.id, id)}
+                        <!-- "elsewhere": on, but the card leaves it out because the badge (or another row) shows it -->
+                        <button
+                          class="chip"
+                          class:on={!why && settings.shown(tile.id, id)}
+                          class:off={why}
+                          class:elsewhere={state === "badge" || state === "covered"}
+                          aria-pressed={!why && settings.shown(tile.id, id)}
+                          aria-disabled={!!why}
+                          use:tip={rowChipTip(tile.id, id, state)}
+                          onclick={() => !why && settings.toggleRow(tile.id, id)}
+                          >{#if state === "badge"}<i class="where pill" aria-hidden="true"></i>{:else if state === "covered"}<i
+                              class="where list"
+                              aria-hidden="true"
+                            ></i>{/if}{tr(key)}</button
+                        >
+                      {/each}
+                    </div>
+                    <!-- what the two marks mean, while a chip has one (the tooltips say more) -->
+                    {#if rowStates.includes("badge")}
+                      <p class="chipnote"><i class="where pill" aria-hidden="true"></i>{tr("rowInBadgeNote")}</p>
+                    {/if}
+                    {#if rowStates.includes("covered")}
+                      <p class="chipnote"><i class="where list" aria-hidden="true"></i>{tr("rowCoveredNote")}</p>
+                    {/if}
+                    {#if def.badges}
+                      <span class="dl">{tr("detailBadge")}</span>
+                      <div class="chips" role="radiogroup" aria-label={tr("detailBadge")}>
+                        {#each def.badges as [id, key] (id)}
+                          {@const why = caps.why(tile.id, id)}
+                          <button
+                            class="chip"
+                            class:on={caps.badge(tile.id) === id}
+                            class:off={why}
+                            role="radio"
+                            aria-checked={caps.badge(tile.id) === id}
+                            aria-disabled={!!why}
+                            use:tip={why ? tr(why) : ""}
+                            onclick={() => !why && settings.setBadge(tile.id, id)}>{tr(key)}</button
+                          >
+                        {/each}
+                      </div>
+                    {/if}
+                    {#if def.charts}
+                      <span class="dl">{tr("detailChart")}</span>
+                      <div class="chips" role="group" aria-label={tr("detailChart")} use:tip={tr("detailChartHint")}>
+                        {#each def.charts as [id, key] (id)}
+                          {@const why = caps.why(tile.id, id)}
+                          {#if id === "none"}
+                            <button
+                              class="chip"
+                              class:on={caps.charts(tile.id).length === 0}
+                              role="checkbox"
+                              aria-checked={caps.charts(tile.id).length === 0}
+                              onclick={() => caps.clearCharts(tile.id)}>{tr(key)}</button
+                            >
+                          {:else}
+                            <button
+                              class="chip"
+                              class:on={caps.hasChart(tile.id, id)}
+                              class:off={why}
+                              role="checkbox"
+                              aria-checked={caps.hasChart(tile.id, id)}
+                              aria-disabled={!!why}
+                              use:tip={why ? tr(why) : ""}
+                              onclick={() => !why && caps.toggleChart(tile.id, id)}>{tr(key)}</button
+                            >
+                          {/if}
+                        {/each}
+                      </div>
+                      {#if caps.charts(tile.id).length > 1}
+                        {@const order = caps.charts(tile.id)}
+                        <span class="dl">{tr("chartOrder")}</span>
+                        <ol class="order">
+                          {#each order as id, n (id)}
+                            <li>
+                              <span class="oname">{tr(def.charts.find(([o]) => o === id)?.[1] ?? "detailChart")}</span>
+                              <button
+                                class="icon-btn sm"
+                                disabled={n === 0}
+                                aria-label={tr("moveEarlier")}
+                                use:tip={tr("moveEarlier")}
+                                onclick={() => caps.moveChart(tile.id, id, -1)}><Icon name="up" size={12} /></button
+                              >
+                              <button
+                                class="icon-btn sm"
+                                disabled={n === order.length - 1}
+                                aria-label={tr("moveLater")}
+                                use:tip={tr("moveLater")}
+                                onclick={() => caps.moveChart(tile.id, id, 1)}><Icon name="down" size={12} /></button
+                              >
+                            </li>
+                          {/each}
+                        </ol>
+                      {/if}
+                    {/if}
+                    {#each def.picks ?? [] as p (p.id)}
+                      <span class="dl">{tr(p.label)}</span>
+                      <div class="chips" role="radiogroup" aria-label={tr(p.label)}>
+                        {#each p.options as [id, key] (id)}
+                          <button
+                            class="chip"
+                            class:on={settings.pickOf(tile.id, p.id) === id}
+                            role="radio"
+                            aria-checked={settings.pickOf(tile.id, p.id) === id}
+                            use:tip={key === "lenAuto" ? tr("lenAutoTip") : ""}
+                            onclick={() => settings.setPick(tile.id, p.id, id)}>{tr(key)}</button
+                          >
+                        {/each}
+                      </div>
+                    {/each}
+                    {#if lost.length}
+                      <div class="capnote">
+                        <span>{tr("capNote")}</span>
+                        {#each lost as g (g.why)}
+                          <span><b>{g.labels.join(", ")}:</b> {tr(g.why)}</span>
+                        {/each}
+                      </div>
+                    {/if}
+                    <button class="small-btn wide" onclick={() => settings.resetDetail(tile.id)}>{tr("detailReset")}</button>
+                    </div>
+                  </div>
+                {/if}
+                {/if}
+              {/each}
+            </SettingGroup>
 
-      <section class="card">
-        <h3>{tr("general")}</h3>
-        <div class="row">
-          <span class="grow" use:tip={tr("hotkeyTip")}>{tr("hotkey")} <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>P</kbd></span>
-          <button
-            class="switch"
-            class:on={settings.hotkey}
-            role="switch"
-            aria-checked={settings.hotkey}
-            aria-label={tr("hotkey")}
-            onclick={() => {
-              settings.hotkey = !settings.hotkey;
-              settings.save();
-            }}><i></i></button
-          >
-        </div>
-        {#if settings.hotkey && !hotkeyOk}<p class="sub warnline">{tr("hotkeyBusy")}</p>{/if}
-        <div class="row">
-          <span class="grow">{tr("autostart")}</span>
-          <button
-            class="switch"
-            class:on={autostart}
-            role="switch"
-            aria-checked={autostart}
-            aria-label={tr("autostart")}
-            onclick={() => setAutostart(!autostart)}><i></i></button
-          >
-        </div>
-        <div class="row">
-          <span class="grow" use:tip={tr("diskMonitorHint")}>{tr("diskMonitor")}</span>
-          <button
-            class="switch"
-            class:on={settings.diskMonitor}
-            role="switch"
-            aria-checked={settings.diskMonitor}
-            aria-label={tr("diskMonitor")}
-            onclick={() => {
-              settings.diskMonitor = !settings.diskMonitor;
-              settings.save();
-            }}><i></i></button
-          >
-        </div>
-        <div class="row" bind:this={sensorsEl}>
-          <span class="grow" use:tip={tr("lhmHint")}>{tr("lhm")}</span>
-          <button
-            class="switch"
-            class:on={settings.lhm || (lhmAsk !== null && lhmAsk !== "remove")}
-            role="switch"
-            aria-checked={settings.lhm}
-            aria-label={tr("lhm")}
-            disabled={lhmBusy}
-            onclick={toggleLhm}><i></i></button
-          >
-        </div>
-        <!-- Nothing is downloaded, installed or removed before this is answered (the app's own question, no Windows
-             message box); Windows' own administrator prompt comes only after the yes. -->
-        {#if lhmAsk}
-          {@const remove = lhmAsk === "remove"}
-          {@const title = { install: "lhmInstallTitle", migrate: "lhmMigrateTitle", repair: "lhmRepairTitle", remove: "lhmRemoveTitle" } as const}
-          {@const text = { install: "lhmInstallText", migrate: "lhmMigrateText", repair: "lhmRepairText", remove: "lhmRemoveText" } as const}
-          {@const yes = { install: "lhmInstallYes", migrate: "lhmMigrate", repair: "lhmRepair", remove: "lhmRemoveYes" } as const}
-          <div class="ask" role="alertdialog" aria-labelledby="lhm-ask-title" aria-describedby="lhm-ask-text">
-            <b id="lhm-ask-title">{tr(title[lhmAsk])}</b>
-            <p class="sub" id="lhm-ask-text">{tr(text[lhmAsk])}</p>
-            {#if lhmAsk === "install"}<p class="sub">{tr("lhmInstallNote").replace("{n}", String(settings.lhmPort))}</p>{/if}
-            {#if lhmBusy}<p class="sub working">{tr(remove ? "lhmRemoving" : "lhmInstalling")}</p>{/if}
-            <div class="ask-btns">
-              <button class="small-btn" disabled={lhmBusy} onclick={cancelLhm}>{tr(remove ? "lhmKeep" : "lhmCancel")}</button>
-              <button class="small-btn go" disabled={lhmBusy} onclick={confirmLhm}>{tr(yes[lhmAsk])}</button>
-            </div>
-          </div>
-        {/if}
-        {#if lhmMsg}<p class="sub" class:warnline={lhmMsg.bad}>{lhmMsg.text}</p>{/if}
-        {#if lhmLine}
-          {@const act = { install: "lhmInstallBtn", migrate: "lhmMigrate", repair: "lhmRepair" } as const}
-          <div class="row lhm-line">
-            <span class="sub grow" class:warnline={lhmLine.bad}>{tr(lhmLine.key)}</span>
-            {#if lhmLine.action}
-              {@const action = lhmLine.action}
-              <button class="small-btn" disabled={lhmBusy} onclick={() => lhmAction(action)}>{tr(act[action])}</button>
+            {#if pingOn}
+              <SettingGroup caption={tr("pingTargets")} desc={tr("pingHint")}>
+                {#each settings.pingTargets as t (t)}
+                  <SettingRow icon="ping" title={t === "gateway" ? tr("gateway") : t}>
+                    <button class="icon-btn sm" aria-label={tr("removeTarget")} use:tip={tr("removeTarget")} onclick={() => removeTarget(t)}
+                      ><Icon name="x" size={14} /></button
+                    >
+                  </SettingRow>
+                {/each}
+                {#if settings.pingTargets.length < 6}
+                  <SettingRow icon="plus" title={tr("pingNewTarget")}>
+                    <form
+                      class="row add"
+                      onsubmit={(e) => {
+                        e.preventDefault();
+                        addTarget();
+                      }}
+                    >
+                      <input bind:value={pingInput} placeholder={tr("hostPlaceholder")} maxlength="60" spellcheck="false" />
+                      <button class="small-btn" type="submit">{tr("addTarget")}</button>
+                    </form>
+                  </SettingRow>
+                {/if}
+              </SettingGroup>
+              <button class="small-btn wide" onclick={resetTargets}>{tr("resetTargets")}</button>
             {/if}
           </div>
-        {/if}
-        {#if settings.lhm}
-          <div class="row choice">
-            <span class="sub">{tr("lhmPort")}</span>
-            <input
-              class="port"
-              inputmode="numeric"
-              maxlength="5"
-              spellcheck="false"
-              aria-label={tr("lhmPort")}
-              value={settings.lhmPort}
-              onchange={setLhmPort}
-            />
+        {:else if settingsPage === "hud"}
+          <div class="spage">
+            <h2 class="ptitle">{tr("hudTitle")}</h2>
+            <SettingGroup>
+              <SettingRow icon="gauge" title={tr("hudOn")} desc={tr("hudOnDesc")} tip={tr("hudTip")}>
+                <button
+                  class="switch"
+                  class:on={settings.hud.on}
+                  role="switch"
+                  aria-checked={settings.hud.on}
+                  aria-label={tr("hudOn")}
+                  onclick={() => setHud({ on: !settings.hud.on })}><i></i></button
+                >
+              </SettingRow>
+            </SettingGroup>
+            {#if settings.hud.on}
+              <SettingGroup>
+                <SettingRow icon="sliders" title={tr("hudItems")} desc={tr("hudItemsDesc")}>
+                  <div class="seg wrap" role="group" aria-label={tr("hudItems")}>
+                    {#each HUD_ITEMS as id (id)}
+                      <button class:on={settings.hud.items.includes(id)} aria-pressed={settings.hud.items.includes(id)} onclick={() => toggleHud(id)}
+                        >{hudLabel(id)}</button
+                      >
+                    {/each}
+                  </div>
+                  {#snippet body()}
+                    {#if settings.hud.items.includes("fps")}
+                      <p class="sub hint">{tr("fpsHint")}</p>
+                      {#if settings.hud.hideFullscreen}<p class="sub hint">{tr("fpsHideFsHint")}</p>{/if}
+                      {#if m?.fps?.error}<p class="sub warnline">{tr(m.fps.error === "denied" ? "fpsDenied" : "fpsFailed")}</p>{/if}
+                    {/if}
+                  {/snippet}
+                </SettingRow>
+                {#if hudRows.length > 1}
+                  <SettingRow icon="processes" title={tr("hudOrder")} desc={tr("hudOrderTip")}>
+                    <div class="hud-order">
+                      {#each hudRows as id, i (id)}
+                        <span class="chip">
+                          <button
+                            type="button"
+                            disabled={i === 0}
+                            aria-label={`${hudLabel(id)}: ${tr("hudEarlier")}`}
+                            onclick={() => moveHud(id, -1)}>‹</button
+                          >{hudLabel(id)}<button
+                            type="button"
+                            disabled={i === hudRows.length - 1}
+                            aria-label={`${hudLabel(id)}: ${tr("hudLater")}`}
+                            onclick={() => moveHud(id, 1)}>›</button
+                          >
+                        </span>
+                      {/each}
+                    </div>
+                  </SettingRow>
+                {/if}
+                <SettingRow icon="contrast" title={tr("hudOpacity")} desc={tr("hudOpacityDesc")}>
+                  <div class="seg wrap" role="group" aria-label={tr("hudOpacity")}>
+                    {#each HUD_OPACITY as op (op)}
+                      <button
+                        class:on={Math.abs(settings.hud.opacity - op) < 0.01}
+                        aria-pressed={Math.abs(settings.hud.opacity - op) < 0.01}
+                        onclick={() => setHud({ opacity: op })}>{pcText(Math.round(op * 100))}</button
+                      >
+                    {/each}
+                  </div>
+                </SettingRow>
+                <SettingRow icon="lock" title={tr("hudLocked")} desc={tr("hudLockedTip")}>
+                  <button
+                    class="switch"
+                    class:on={settings.hud.locked}
+                    role="switch"
+                    aria-checked={settings.hud.locked}
+                    aria-label={tr("hudLocked")}
+                    onclick={() => setHud({ locked: !settings.hud.locked })}><i></i></button
+                  >
+                </SettingRow>
+                <SettingRow icon="eyeoff" title={tr("hudHideFs")} desc={tr("hudHideFsDesc")}>
+                  <button
+                    class="switch"
+                    class:on={settings.hud.hideFullscreen}
+                    role="switch"
+                    aria-checked={settings.hud.hideFullscreen}
+                    aria-label={tr("hudHideFs")}
+                    onclick={() => setHud({ hideFullscreen: !settings.hud.hideFullscreen })}><i></i></button
+                  >
+                </SettingRow>
+              </SettingGroup>
+            {/if}
+          </div>
+        {:else if settingsPage === "alerts"}
+          <div class="spage">
+            <h2 class="ptitle">{tr("alertsTitle")}</h2>
+            <p class="pdesc">{tr("alertsHint")}</p>
+            <SettingGroup>
+              {#each ALERT_ROWS as a (a.id)}
+                {@const on = settings.alerts[a.id]}
+                <SettingRow icon={a.icon} title={tr(a.label)} desc={tr(a.sub)}>
+                  <button
+                    class="switch"
+                    class:on
+                    role="switch"
+                    aria-checked={on}
+                    aria-label={tr(a.label)}
+                    onclick={() => settings.setAlerts({ [a.id]: !on } as Partial<AlertSettings>)}><i></i></button
+                  >
+                  {#snippet body()}
+                    {#if on && a.choice}
+                      {@const c = a.choice}
+                      <div class="row choice">
+                        <span class="sub">{tr(c.label)}</span>
+                        <div class="seg">
+                          {#each c.options as v (v)}
+                            <button
+                              class:on={settings.alerts[c.key] === v}
+                              onclick={() => settings.setAlerts({ [c.key]: v } as Partial<AlertSettings>)}>{c.text(v)}</button
+                            >
+                          {/each}
+                        </div>
+                      </div>
+                    {/if}
+                  {/snippet}
+                </SettingRow>
+              {/each}
+            </SettingGroup>
+          </div>
+        {:else}
+          <div class="spage">
+            <!-- who this is: the name, the version, the site -->
+            <section class="card hero">
+              <span class="logo" aria-hidden="true"><span class="dot"></span></span>
+              <div class="names">
+                <h2 class="ptitle">PulseTray</h2>
+                <span class="sub">{tr("version")} {version}</span>
+                <button class="sitelink" onclick={() => invoke("open_site", { url: SITE })}>macik.com.tr</button>
+              </div>
+            </section>
+            <!-- the two update boxes of every app of the family; Install needs Check (greyed out without it, its own
+                 choice kept) -->
+            <SettingGroup caption={tr("updates")}>
+              <SettingRow icon="history" title={tr("autoCheck")} desc={tr("autoCheckDesc")}>
+                <button
+                  class="switch"
+                  class:on={settings.autoCheck}
+                  role="switch"
+                  aria-checked={settings.autoCheck}
+                  aria-label={tr("autoCheck")}
+                  onclick={() => {
+                    settings.autoCheck = !settings.autoCheck;
+                    settings.save();
+                  }}><i></i></button
+                >
+              </SettingRow>
+              <SettingRow icon="arrowDown" title={tr("autoUpdate")} desc={tr("autoUpdateHint")} dim={!settings.autoCheck}>
+                <button
+                  class="switch"
+                  class:on={settings.autoUpdate}
+                  role="switch"
+                  aria-checked={settings.autoUpdate}
+                  aria-label={tr("autoUpdate")}
+                  disabled={!settings.autoCheck}
+                  onclick={() => {
+                    settings.autoUpdate = !settings.autoUpdate;
+                    settings.save();
+                  }}><i></i></button
+                >
+              </SettingRow>
+              <SettingRow icon="update" title={tr("updateCheck")} desc={tr("updateCheckDesc")}>
+                <button class="small-btn check" disabled={checkBusy} onclick={checkNow}>
+                  {#if checkBusy}<span class="spin" aria-hidden="true"></span>{/if}
+                  {checkBusy ? tr("checking") : tr("checkNow")}
+                </button>
+                {#snippet body()}
+                  {#if update.offer}
+                    <button class="upd-open" use:tip={tr("updateTip")} onclick={() => (view = "update")}>
+                      ↑&nbsp;&nbsp;{tr("menuUpdate").replace("{v}", update.offer.version)}
+                    </button>
+                  {:else if updateText}<p class="sub st {updateState}" class:fade={!checkBusy}>{updateText}</p>{/if}
+                {/snippet}
+              </SettingRow>
+            </SettingGroup>
+            <button class="quit" onclick={() => invoke("quit_app")}>{tr("quit")}</button>
           </div>
         {/if}
-        <div class="row">
-          <span class="grow">{tr("autoCheck")}</span>
-          <button
-            class="switch"
-            class:on={settings.autoCheck}
-            role="switch"
-            aria-checked={settings.autoCheck}
-            aria-label={tr("autoCheck")}
-            onclick={() => {
-              settings.autoCheck = !settings.autoCheck;
-              settings.save();
-            }}><i></i></button
-          >
-        </div>
-        <!-- Needs the check: greyed out (its own choice is kept) while "Check for Updates Automatically" is off. -->
-        <div class="row">
-          <span class="grow" class:dim={!settings.autoCheck}>{tr("autoUpdate")}</span>
-          <button
-            class="switch"
-            class:on={settings.autoUpdate}
-            role="switch"
-            aria-checked={settings.autoUpdate}
-            aria-label={tr("autoUpdate")}
-            disabled={!settings.autoCheck}
-            onclick={() => {
-              settings.autoUpdate = !settings.autoUpdate;
-              settings.save();
-            }}><i></i></button
-          >
-        </div>
-        <p class="sub hint">{tr("autoUpdateHint")}</p>
-        <div class="row">
-          <span class="sub">{tr("version")} {version}</span>
-          <button class="small-btn check" disabled={checkBusy} onclick={checkNow}>
-            {#if checkBusy}<span class="spin" aria-hidden="true"></span>{/if}
-            {checkBusy ? tr("checking") : tr("checkNow")}
-          </button>
-        </div>
-        {#if update.offer}
-          <button class="upd-open" use:tip={tr("updateTip")} onclick={() => (view = "update")}>
-            ↑&nbsp;&nbsp;{tr("menuUpdate").replace("{v}", update.offer.version)}
-          </button>
-        {:else if updateText}<p class="sub st {updateState}" class:fade={!checkBusy}>{updateText}</p>{/if}
-        <button class="sitelink" onclick={() => invoke("open_site", { url: SITE })}>macik.com.tr</button>
-        <button class="quit" onclick={() => invoke("quit_app")}>{tr("quit")}</button>
-      </section>
-    </main>
+      </main>
+    </div>
   {/if}
 </div>
 
@@ -2051,7 +2104,7 @@
     margin-top: 60px;
   }
 
-  /* settings */
+  /* the battery history and update screens (and Settings' page area) */
   .settings {
     display: flex;
     flex-direction: column;
@@ -2066,27 +2119,81 @@
     flex-direction: column;
     gap: 10px;
   }
-  .card h3 {
-    font-size: 12px;
-    font-weight: 650;
+
+  /* Settings: the sidebar (SettingsNav.svelte) beside the scrolling page; groups and rows are SettingGroup.svelte and
+     SettingRow.svelte. No backdrop-filter anywhere here: the page scrolls (glass.css explains why). */
+  .sbody {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  main.spane {
+    min-width: 0;
+    container: spane / inline-size;
+    padding: 10px 18px 22px 12px;
+  }
+  .spage {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .ptitle {
+    padding: 0 4px;
+    font-size: 16px;
+    font-weight: 700;
+  }
+  .phead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+  }
+  .pdesc {
+    margin-top: -8px;
+    padding: 0 4px;
+    font-size: 11.5px;
+    line-height: 1.4;
     color: var(--muted);
   }
-  .dim {
-    opacity: 0.5;
+  /* About: the app's name, version and site */
+  .hero {
+    flex-direction: row;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 16px;
+  }
+  .logo {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    box-shadow: var(--inset-sm);
+  }
+  .logo .dot {
+    width: 14px;
+    height: 14px;
+  }
+  .names {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-width: 0;
+  }
+  .names .ptitle {
+    padding: 0;
   }
   .hint {
-    margin-top: -6px;
+    line-height: 1.4;
   }
   .row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-  }
-  .mod span.grow {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
   }
   .seg {
     display: flex;
@@ -2095,16 +2202,15 @@
     box-shadow: var(--inset-sm);
     gap: 2px;
   }
+  /* a choice too wide for its row wraps; it starts where the row's title starts */
   .seg.wrap {
     flex-wrap: wrap;
-    justify-content: flex-end;
     min-width: 0;
   }
   /* the mini gauge's rows in their order, each with ‹ › to move it */
   .hud-order {
     display: flex;
     flex-wrap: wrap;
-    justify-content: flex-end;
     gap: 4px;
     min-width: 0;
   }
@@ -2138,13 +2244,14 @@
     opacity: 0.25;
     cursor: default;
   }
-  /* Live preview on the left, the choices on the right; narrow windows stack them (preview first). */
+  /* Live preview on the left, the choices on the right; a narrow page stacks them (preview first). Under its row,
+     inside the module group. */
   .detail {
     display: grid;
     grid-template-columns: minmax(300px, 1fr) minmax(0, 1fr);
     align-items: start;
     gap: 14px;
-    margin: -2px 0 6px 0;
+    margin: 0 12px 12px;
     padding: 10px 12px 12px;
     border-radius: 14px;
     box-shadow: var(--inset-sm);
@@ -2161,7 +2268,7 @@
     position: sticky;
     top: 6px;
   }
-  @media (max-width: 600px) {
+  @container spane (max-width: 640px) {
     .detail {
       grid-template-columns: minmax(0, 1fr);
     }
@@ -2269,57 +2376,23 @@
     font-weight: 600;
     color: var(--text);
   }
-  .mod .name {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-  .mod .name small {
-    font-size: 10.5px;
-    color: var(--muted);
-  }
-  .name2 {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-  .name2 small {
-    font-size: 10.5px;
-    line-height: 1.35;
-    color: var(--muted);
-  }
+  /* an option that belongs to the row above it (a threshold, the sensor port): under its title, label and control */
   .row.choice {
-    margin: -4px 0 2px 12px;
-  }
-  /* the style choice has the longest labels: on a very narrow popup it drops under its label instead of splitting a label in two */
-  .style-row {
+    justify-content: flex-start;
     flex-wrap: wrap;
-  }
-  .style-row .seg {
-    margin-left: auto;
-  }
-  .style-row .seg button {
-    white-space: nowrap;
+    gap: 6px 10px;
   }
   .seg button {
     padding: 5px 10px;
     border-radius: 9px;
     font-size: 12px;
     color: var(--muted);
+    white-space: nowrap;
   }
   .seg button.on {
     box-shadow: var(--raised-sm);
     color: var(--text);
     font-weight: 600;
-  }
-  kbd {
-    display: inline-block;
-    padding: 1px 6px;
-    border-radius: 6px;
-    box-shadow: var(--raised-sm);
-    font: inherit;
-    font-size: 10.5px;
-    color: var(--muted);
   }
   .warnline {
     color: var(--warn-text);
