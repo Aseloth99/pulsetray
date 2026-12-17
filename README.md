@@ -33,7 +33,7 @@ PulseTray sits in the tray and costs next to nothing until you open it. A click 
 - **Tray extras:** a live CPU, GPU or RAM percentage as the tray icon, a tooltip with live values, and a themed right-click menu.
 - **Per-tile customization:** hide, reorder, and choose rows, header badge and chart for each tile in Advanced view.
 - **Two visual styles** (Neumorphic and Glassmorphic), light, dark or system theme, English and Turkish.
-- **Self-updating:** daily check, download with progress, SHA-256 verification, quiet restart, automatic roll-back when a new version keeps failing at start-up.
+- **Self-updating:** a check every 4 hours, download with progress, SHA-256 verification, quiet restart, automatic roll-back when a new version keeps failing at start-up.
 
 <p align="center">
   <img alt="The PulseTray panel in the Glassmorphic style with the dark theme, Advanced mode, sample data" src="docs/images/pulsetray-dark-cam.webp" width="720">
@@ -158,7 +158,7 @@ Settings sections: **Appearance** (theme, style, language, tray icon), **Modules
 
 ## Updates and announcements
 
-Once a day PulseTray asks `https://macik.com.tr/api/updates/check` (with the app name and the installed version) whether a newer version exists. The check only asks; it downloads nothing. It can be switched off in Settings > About > **Check for Updates Automatically**; the manual **Check Now** always works.
+Every 4 hours PulseTray asks `https://macik.com.tr/api/updates/check` (with the app name and the installed version) whether a newer version exists. The check only asks; it downloads nothing. It can be switched off in Settings > About > **Check for Updates Automatically**; the manual **Check Now** always works.
 
 - When a newer version exists, the panel and the tray menu show **Update · vX**. It opens the update screen (version, download size, release notes as plain text). **Update** downloads the package (progress bar, **Cancel**), verifies it, restarts quietly into the new version and shows an "updated" notification. Errors appear on the same screen with **Retry**; the old version keeps running.
 - **Install Updates Automatically** (needs the automatic check; on by default) does the download and install in the background, when the panel is closed and no latency test is running. Without a server-provided SHA-256 checksum nothing is installed automatically; the update is only offered.

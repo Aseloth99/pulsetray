@@ -158,7 +158,7 @@ Ayarlar bölümleri: **Görünüm** (tema, tasarım, dil, tepsi simgesi), **Mod�
 
 ## Güncelleme ve duyurular
 
-Günde bir kez PulseTray, `https://macik.com.tr/api/updates/check` adresine (uygulama adı ve kurulu sürümle) yeni bir sürüm olup olmadığını sorar. Denetim yalnızca sorar; hiçbir şey indirmez. Ayarlar > Hakkında > **Güncellemeleri Otomatik Kontrol Et** ile kapatılabilir; elle **Kontrol Et** her zaman çalışır.
+4 saatte bir PulseTray, `https://macik.com.tr/api/updates/check` adresine (uygulama adı ve kurulu sürümle) yeni bir sürüm olup olmadığını sorar. Denetim yalnızca sorar; hiçbir şey indirmez. Ayarlar > Hakkında > **Güncellemeleri Otomatik Kontrol Et** ile kapatılabilir; elle **Kontrol Et** her zaman çalışır.
 
 - Yeni sürüm varsa panelde ve tepsi menüsünde **Güncelle · vX** çıkar. Tıklayınca güncelleme ekranı açılır (sürüm, indirme boyutu, sürüm notları düz metin olarak). **Güncelle**'ye basınca paket indirilir (ilerleme çubuğu ve **İptal** ile), doğrulanır, uygulama sessizce yeni sürümle yeniden başlar ve "güncellendi" bildirimi gelir. Hata olursa aynı ekranda gösterilir ve **Tekrar Dene** çıkar; eski sürüm çalışmaya devam eder.
 - **Güncellemeleri Otomatik Kur** (otomatik kontrol açıkken kullanılabilir, varsayılan açık) indirme ve kurulumu arka planda yapar; panel kapalıyken ve gecikme testi çalışmıyorken kurulur. Sunucu SHA-256 sağlama toplamı vermediyse otomatik kurulum yapılmaz, güncelleme yalnızca sunulur.
