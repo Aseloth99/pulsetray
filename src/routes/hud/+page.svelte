@@ -128,6 +128,10 @@
     const tone = v == null ? "none" : v >= 60 ? "good" : v >= 30 ? "mid" : "low";
     const side =
       v != null && f?.frameMs != null ? `${f.frameMs.toFixed(1)} ms` : f?.error === "denied" ? tr("fpsNoAccess") : "";
+    // the 1 % low, coloured like the frame rate by the same steps (it is the number that shows a stutter)
+    const l = v != null ? (f?.low1 ?? null) : null;
+    const low = l == null ? null : { num: String(Math.round(l)), tone: l >= 60 ? "good" : l >= 30 ? "mid" : "low" };
+    const lowTip = l == null ? "" : tr("fpsLowTip").replace("{v}", l.toFixed(1));
     const tip = !f
       ? ""
       : f.error === "denied"
@@ -135,9 +139,10 @@
         : f.error
           ? tr("fpsFailed")
           : v != null
-            ? [f.app, `${v.toFixed(1)} FPS`, f.frameMs != null ? `${f.frameMs.toFixed(1)} ms` : ""].filter(Boolean).join(" · ")
+            ? [f.app, `${v.toFixed(1)} FPS`, f.frameMs != null ? `${f.frameMs.toFixed(1)} ms` : ""].filter(Boolean).join(" · ") +
+              (lowTip ? `\n${lowTip}` : "")
             : `${f.app ? `${f.app}: ` : ""}${tr("fpsNone")}`;
-    return { num: v != null ? String(Math.round(v)) : "—", tone, side, tip };
+    return { num: v != null ? String(Math.round(v)) : "—", tone, side, tip, low };
   });
 
   /** Tells Rust how big the window must be (the card, nothing around it) — only when it really changed: resizing
@@ -227,6 +232,7 @@
   {#if fpsView}
     <div class="fps {fpsView.tone}" title={fpsView.tip || undefined}>
       <b>{fpsView.num}</b><span class="u">FPS</span>
+      {#if fpsView.low}<span class="low1 {fpsView.low.tone}"><i>{tr("fpsLow")}</i>{fpsView.low.num}</span>{/if}
       {#if fpsView.side}<span class="ms">{fpsView.side}</span>{/if}
     </div>
   {/if}
@@ -351,6 +357,31 @@
   .fps .u {
     font-size: 11px;
     font-weight: 800;
+  }
+  /* "1% 48": the slowest frames, next to the frame rate, in its colours */
+  .fps .low1 {
+    margin-left: 4px;
+    /* room for "1% 144": the card keeps its width while the number changes */
+    min-width: 3.4em;
+    font-size: 12px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+  }
+  .fps .low1 i {
+    font-style: normal;
+    font-size: 10px;
+    font-weight: 700;
+    margin-right: 2px;
+    color: var(--muted);
+  }
+  .fps .low1.good {
+    color: var(--k-fps);
+  }
+  .fps .low1.mid {
+    color: var(--k-fps-mid);
+  }
+  .fps .low1.low {
+    color: var(--k-fps-low);
   }
   .fps .ms {
     margin-left: auto;

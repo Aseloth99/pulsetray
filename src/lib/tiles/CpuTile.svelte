@@ -14,7 +14,7 @@
   import { toolSourceKey, offerKind } from "../sensors";
   import SensorOffer from "../SensorOffer.svelte";
   import { inBadge } from "../tiledetail";
-  import { CPU_REASONS, cpuLimitText, limitTip, limitTone } from "../limits";
+  import { cpuViewText, cpuViewTip, cpuViewTone } from "../limits";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
   const hw = $derived(store.hw);
@@ -40,15 +40,21 @@
   /** What the badge really shows (a temperature or power that can't be read gives way to the clock): the row with
    *  the same value is left out (tiledetail.ts `badgeRows`). */
   const badgeShows = $derived(tempBadge ? "temp" : powerBadge ? "power" : badgeKind === "temp" || badgeKind === "power" ? "clock" : badgeKind);
-  /** Why the CPU is held back right now (limits.ts; kept a moment after it ends so the line doesn't flicker). */
-  const limit = $derived(store.limits.cpu?.value ?? null);
+  /** Why the CPU is held back right now, measured only (limits.ts; kept a moment after it ends so the line doesn't
+   *  flicker). Where a tool measures the CPU's limiters the line stays, reading "None" while nothing limits the CPU:
+   *  the tile keeps its height. Nothing measured: no line. */
+  const limit = $derived(store.limits.cpu?.value ?? store.limits.cpuIdle);
   /** Where the temperature / power come from (the tooltip says how far to trust them). */
   const toolTip = (src?: string) => {
     const key = toolSourceKey(src);
     return key ? tr(key) : undefined;
   };
   const tempTip = $derived(m.cpuTempSrc === "acpi" ? tr("tempAcpi") : toolTip(m.cpuTempSrc));
-  const powerTip = $derived(toolTip(m.cpuPowerSrc));
+  /** ... and, where nothing measures why the CPU would be limited (no "Limit" line), what it would take. */
+  const powerTip = $derived(
+    [toolTip(m.cpuPowerSrc), m.cpuLimitSource == null && show("limit") ? tr("limCpuNoSource") : ""].filter(Boolean).join("\n") ||
+      undefined,
+  );
   const cpuTone = $derived(!tempBadge || temp == null ? "neutral" : temp < 80 ? "ok" : temp < 92 ? "warn" : "bad");
   // Values Windows does not give here can come from sensor support: a small offer where one is missing (sensors.ts).
   const offer = $derived(
@@ -150,12 +156,7 @@
           <Kv label={tr("cpuPower")} value="{m.cpuPowerW.toFixed(1)} W" title={powerTip} />
         {/if}
         {#if limit && show("limit")}
-          <Kv
-            label={tr("limitShort")}
-            value={cpuLimitText(limit, tr, pc)}
-            title={limitTip(tr("cpuLimitHead").replace("{n}", pc(limit.pct)), limit.reasons, CPU_REASONS, tr, "limCpuSource")}
-            tone={limitTone(limit.reasons)}
-          />
+          <Kv label={tr("limitShort")} value={cpuViewText(limit, tr, pc)} title={cpuViewTip(limit, tr, pc)} tone={cpuViewTone(limit)} />
         {/if}
       </div>
     </div>

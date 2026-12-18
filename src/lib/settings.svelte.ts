@@ -19,10 +19,13 @@ export function applyStyle(style: StyleMode) {
   if (style === "glass") document.documentElement.dataset.style = "glass";
   else delete document.documentElement.dataset.style;
 }
-/** What the tray icon shows: the logo, or the live CPU / GPU / RAM percentage. */
-export type TrayIcon = "logo" | "cpu" | "gpu" | "ram";
-// CPU, RAM, GPU: the same order as the tiles (and the mini gauge).
-export const TRAY_ICONS: TrayIcon[] = ["logo", "cpu", "ram", "gpu"];
+/** What the tray icon shows: the logo, the live CPU / GPU / RAM percentage, or the CPU / GPU temperature (°C). */
+export type TrayIcon = "logo" | "cpu" | "gpu" | "ram" | "cputemp" | "gputemp";
+// CPU, RAM, GPU: the same order as the tiles (and the mini gauge); the temperatures after the loads.
+export const TRAY_ICONS: TrayIcon[] = ["logo", "cpu", "ram", "gpu", "cputemp", "gputemp"];
+/** Seconds between the CSV log's rows (csvlog.rs `EVERY`). */
+export const CSV_EVERY = [2, 5, 30] as const;
+export type CsvEvery = (typeof CSV_EVERY)[number];
 /** How far back the advanced charts reach, seconds (the backend keeps up to an hour). */
 export const HISTORY_CHOICES = [180, 900, 3600] as const;
 export type HistorySecs = (typeof HISTORY_CHOICES)[number];
@@ -137,6 +140,9 @@ interface Stored {
   alerts: AlertSettings;
   /** Disk monitoring: the per-app Disk activity column and the Disk sort in Top Apps (cheap; on by default). */
   diskMonitor: boolean;
+  /** The CSV log (csvlog.rs): off by default; seconds between rows. */
+  csvLog: boolean;
+  csvEvery: CsvEvery;
   /** Sensor support: the values Windows does not give, read from LibreHardwareMonitor while it runs (lhm.rs).
    *  Optional and off by default: off, it is never asked. */
   lhm: boolean;
@@ -220,6 +226,8 @@ function defaults(): Stored {
     hud: defaultHud(),
     alerts: defaultAlerts(),
     diskMonitor: true,
+    csvLog: false,
+    csvEvery: 5,
     lhm: false,
     lhmPort: LHM_DEFAULT_PORT,
     sensorOfferHidden: false,
@@ -271,6 +279,8 @@ function load(): Stored {
       hud: cleanHud(raw.hud),
       alerts: cleanAlerts(raw.alerts),
       diskMonitor: raw.diskMonitor !== false,
+      csvLog: raw.csvLog === true,
+      csvEvery: CSV_EVERY.includes(raw.csvEvery) ? raw.csvEvery : base.csvEvery,
       lhm: raw.lhm === true,
       lhmPort: cleanPort(raw.lhmPort),
       sensorOfferHidden: raw.sensorOfferHidden === true,
@@ -305,6 +315,8 @@ class Settings {
   hud = $state<HudSettings>(defaultHud());
   alerts = $state<AlertSettings>(defaultAlerts());
   diskMonitor = $state(true);
+  csvLog = $state(false);
+  csvEvery = $state<CsvEvery>(5);
   lhm = $state(false);
   lhmPort = $state(LHM_DEFAULT_PORT);
   sensorOfferHidden = $state(false);
@@ -347,6 +359,8 @@ class Settings {
     this.hud = s.hud;
     this.alerts = s.alerts;
     this.diskMonitor = s.diskMonitor;
+    this.csvLog = s.csvLog;
+    this.csvEvery = s.csvEvery;
     this.lhm = s.lhm;
     this.lhmPort = s.lhmPort;
     this.sensorOfferHidden = s.sensorOfferHidden;
@@ -397,6 +411,8 @@ class Settings {
           hud: this.hud,
           alerts: this.alerts,
           diskMonitor: this.diskMonitor,
+          csvLog: this.csvLog,
+          csvEvery: this.csvEvery,
           lhm: this.lhm,
           lhmPort: this.lhmPort,
           sensorOfferHidden: this.sensorOfferHidden,

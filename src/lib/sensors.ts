@@ -21,7 +21,24 @@ export interface SensorReport {
   install: SensorInstall;
   /** The motherboard's name when Windows has none. */
   board: string | null;
+  /** The CPU's own limiters through Sensor Support's SMU helper (lhm.rs `Report::smu`): "missing" = a Ryzen 9000
+   *  whose set-up predates the helper; "failed" (see `smuWhy`); "na", "stale", "unknown", "ok"; "" / absent while off
+   *  or from an older backend. */
+  smu?: string;
+  /** Why the helper reads nothing ("failed"): "module", "pawnio", "refused", "cpu", "start". */
+  smuWhy?: string;
+  /** This PulseTray version set the helper up already: the update is not offered again until the next version. */
+  smuTried?: boolean;
 }
+
+/** The line for a helper that reads nothing, by its reason. */
+const SMU_WHY: Record<string, Key> = {
+  module: "lhmSmuModule",
+  pawnio: "lhmSmuPawnio",
+  refused: "lhmSmuRefused",
+  cpu: "lhmSmuCpu",
+  start: "lhmSmuStart",
+};
 
 /** The port LibreHardwareMonitor's web server listens on unless the user changed it. */
 export const LHM_DEFAULT_PORT = 8085;
@@ -79,8 +96,9 @@ export function toolSourceKey(src: string | undefined): Key | undefined {
 /** What Settings says under the switch while it is on, and the one button that goes with it. */
 export interface SensorLine {
   key: Key;
-  /** "install": set it up; "migrate": switch the old visible set-up over; "repair": set PulseTray's up again. */
-  action: "install" | "migrate" | "repair" | null;
+  /** "install": set it up; "migrate": switch the old visible set-up over; "repair": set PulseTray's up again;
+   *  "update": the same set-up again, for the CPU's own limiters (the SMU helper). */
+  action: "install" | "migrate" | "repair" | "update" | null;
   bad: boolean;
 }
 
@@ -93,6 +111,12 @@ export function statusLine(r: SensorReport | null | undefined): SensorLine | nul
     case "waiting":
       return { key: "lhmWaiting", action: null, bad: false };
     case "ok":
+      // PulseTray's own, set up before it could read a Ryzen 9000's own limiters: setting it up again adds that
+      if (install === "service" && r.smu === "missing") return { key: "lhmUpdateLimits", action: "update", bad: false };
+      // the helper is there but reads nothing: why, and the update once per PulseTray version
+      if (install === "service" && r.smu === "failed") {
+        return { key: SMU_WHY[r.smuWhy ?? ""] ?? "lhmSmuStart", action: r.smuTried ? null : "update", bad: false };
+      }
       return { key: install === "service" ? "lhmRunning" : "lhmReadingOther", action: null, bad: false };
     case "denied":
       // PulseTray's own: set up again with a new password; somebody else's: nothing PulseTray may change

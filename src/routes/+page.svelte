@@ -30,6 +30,7 @@
     SYSTEM_LANG,
     DEFAULT_PING_TARGETS,
     HISTORY_CHOICES,
+    CSV_EVERY,
     TRAY_ICONS,
     HUD_ITEMS,
     toggleHudItem,
@@ -51,6 +52,8 @@
   import { store } from "#lib/metrics.svelte.ts";
   import { caps } from "#lib/caps.svelte.ts";
   import BatteryHistory from "#lib/BatteryHistory.svelte";
+  import DataUsage from "#lib/DataUsage.svelte";
+  import { primaryGpu } from "#lib/gpus.ts";
   import UpdateView from "#lib/UpdateView.svelte";
   import { update } from "#lib/update.svelte.ts";
   import { DETAIL, coveredBy, type RowChip } from "#lib/tiledetail.ts";
@@ -63,7 +66,7 @@
   import SettingRow from "#lib/SettingRow.svelte";
   import { FIRST_PAGE, navCompact, pageDef, type SettingsPage } from "#lib/settingspages.ts";
 
-  let view = $state<"main" | "settings" | "battery" | "update">("main");
+  let view = $state<"main" | "settings" | "battery" | "data" | "update">("main");
   /** The Settings page on screen (settingspages.ts). Every visit of the popup starts again on the first one. */
   let settingsPage = $state<SettingsPage>(FIRST_PAGE);
   /** Width of the Settings area: a narrow popup keeps only the sidebar's icons. */
@@ -441,7 +444,7 @@
     invoke("popup_settled").catch(() => {});
   }
   $effect(() => {
-    if (view === "settings" || view === "battery") invoke("set_popup_height", { height: 744 });
+    if (view === "settings" || view === "battery" || view === "data") invoke("set_popup_height", { height: 744 });
     if (view !== "main" || !masonryEl) return;
     const ro = new ResizeObserver(fit);
     ro.observe(masonryEl);
@@ -537,7 +540,7 @@
    * again ("repair"), or, right after switching it off, remove what PulseTray installed ("remove"). Nothing is
    * downloaded, installed or removed before it is answered with yes.
    */
-  let lhmAsk = $state<"install" | "migrate" | "repair" | "remove" | null>(null);
+  let lhmAsk = $state<"install" | "migrate" | "repair" | "update" | "remove" | null>(null);
   let lhmBusy = $state(false);
   /** The one line under the switch that says how it went. */
   let lhmMsg = $state<{ text: string; bad: boolean } | null>(null);
@@ -578,7 +581,7 @@
     else lhmAsk = step;
   }
   /** The status line's button: the question that goes with it. */
-  function lhmAction(action: "install" | "migrate" | "repair") {
+  function lhmAction(action: "install" | "migrate" | "repair" | "update") {
     if (lhmBusy) return;
     lhmMsg = null;
     lhmAsk = action;
@@ -640,6 +643,11 @@
     settings.lhmPort = port;
     settings.save();
   }
+
+  // ---- Settings > General > CSV Log (csvlog.rs writes the rows from the sampling loop)
+  $effect(() => {
+    invoke("set_csv_log", { config: { on: settings.csvLog, every: settings.csvEvery } }).catch(() => {});
+  });
 
   // ---- Settings > Alerts (the backend watches the samples and sends Windows notifications)
   $effect(() => {
@@ -1024,7 +1032,22 @@
   /** System, Dark, Light: the same order in every app of the family (prefs.ts). */
   const themes: [ThemeMode, Key][] = THEME_MODES.map((id) => [id, themeKey[id]]);
   const styleKey: Record<StyleMode, Key> = { neumorphic: "styleNeumorphic", glass: "styleGlass" };
-  const trayIconKey: Record<TrayIcon, Key> = { logo: "trayLogo", cpu: "sortCpu", gpu: "sortGpu", ram: "ram" };
+  const trayIconKey: Record<TrayIcon, Key> = {
+    logo: "trayLogo",
+    cpu: "sortCpu",
+    gpu: "sortGpu",
+    ram: "ram",
+    cputemp: "trayCpuTemp",
+    gputemp: "trayGpuTemp",
+  };
+  /** Intel's limit reasons are switched off on this PC (levelzero.rs: Level Zero crashed PulseTray once). */
+  const gpuLimitOff = $derived(!!m?.gpus?.some((g) => g.sensors.limitSource === "off"));
+  /** A temperature chosen for the tray that this PC doesn't measure (the icon shows the logo then). */
+  const trayNoTemp = $derived(
+    !!m &&
+      ((settings.trayIcon === "cputemp" && m.cpuTempC == null) ||
+        (settings.trayIcon === "gputemp" && primaryGpu(m.gpus)?.sensors.tempC == null)),
+  );
   const historyKey: Record<number, Key> = { 180: "hist3m", 900: "hist15m", 3600: "hist1h" };
 </script>
 
@@ -1039,13 +1062,13 @@
 />
 
 <!-- One tile, used by the main view and by the live preview in Settings > Modules > Customize. -->
-{#snippet tileOf(id: TileId, mm: NonNullable<typeof m>, advMode: boolean, extra: number, onHistory: () => void)}
+{#snippet tileOf(id: TileId, mm: NonNullable<typeof m>, advMode: boolean, extra: number, onHistory: (page: "battery" | "data") => void)}
   {#if id === "cpu"}
     <CpuTile m={mm} adv={advMode} span={1} />
   {:else if id === "memory"}
     <MemoryTile m={mm} adv={advMode} span={1} />
   {:else if id === "network"}
-    <NetworkTile m={mm} adv={advMode} span={1} />
+    <NetworkTile m={mm} adv={advMode} span={1} onHistory={() => onHistory("data")} />
   {:else if id === "disk"}
     <DiskTile m={mm} adv={advMode} span={1} />
   {:else if id === "gpu"}
@@ -1053,7 +1076,7 @@
   {:else if id === "npu"}
     <NpuTile m={mm} adv={advMode} span={1} />
   {:else if id === "battery"}
-    <BatteryTile m={mm} adv={advMode} span={1} {onHistory} />
+    <BatteryTile m={mm} adv={advMode} span={1} onHistory={() => onHistory("battery")} />
   {:else if id === "ping"}
     <PingTile m={mm} adv={advMode} span={1} />
   {:else if id === "processes"}
@@ -1166,7 +1189,7 @@
             <div class="col">
               {#each col as id (id)}
                 <div data-tile={id} role="presentation" oncontextmenu={(e) => openTileMenu(e, id)}>
-                  {@render tileOf(id, m, adv, procExtra, () => (view = "battery"))}
+                  {@render tileOf(id, m, adv, procExtra, (page) => (view = page))}
                 </div>
               {/each}
             </div>
@@ -1195,6 +1218,16 @@
     </header>
     <main class="settings" in:fly={viewSlide()}>
       <BatteryHistory />
+    </main>
+  {:else if view === "data"}
+    <header class="top" in:fade={viewIn()}>
+      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} onclick={() => (view = "main")}>
+        <Icon name="back" />
+      </button>
+      <h1 class="grow">{tr("dataUsage")}</h1>
+    </header>
+    <main class="settings" in:fly={viewSlide()}>
+      <DataUsage />
     </main>
   {:else}
     <header class="top" in:fade={viewIn()}>
@@ -1285,9 +1318,9 @@
                        Windows message box); Windows' own administrator prompt comes only after the yes. -->
                   {#if lhmAsk}
                     {@const remove = lhmAsk === "remove"}
-                    {@const title = { install: "lhmInstallTitle", migrate: "lhmMigrateTitle", repair: "lhmRepairTitle", remove: "lhmRemoveTitle" } as const}
-                    {@const text = { install: "lhmInstallText", migrate: "lhmMigrateText", repair: "lhmRepairText", remove: "lhmRemoveText" } as const}
-                    {@const yes = { install: "lhmInstallYes", migrate: "lhmMigrate", repair: "lhmRepair", remove: "lhmRemoveYes" } as const}
+                    {@const title = { install: "lhmInstallTitle", migrate: "lhmMigrateTitle", repair: "lhmRepairTitle", update: "lhmUpdateTitle", remove: "lhmRemoveTitle" } as const}
+                    {@const text = { install: "lhmInstallText", migrate: "lhmMigrateText", repair: "lhmRepairText", update: "lhmUpdateText", remove: "lhmRemoveText" } as const}
+                    {@const yes = { install: "lhmInstallYes", migrate: "lhmMigrate", repair: "lhmRepair", update: "lhmUpdate", remove: "lhmRemoveYes" } as const}
                     <div class="ask" role="alertdialog" aria-labelledby="lhm-ask-title" aria-describedby="lhm-ask-text">
                       <b id="lhm-ask-title">{tr(title[lhmAsk])}</b>
                       <p class="sub" id="lhm-ask-text">{tr(text[lhmAsk])}</p>
@@ -1301,7 +1334,7 @@
                   {/if}
                   {#if lhmMsg}<p class="sub" class:warnline={lhmMsg.bad}>{lhmMsg.text}</p>{/if}
                   {#if lhmLine}
-                    {@const act = { install: "lhmInstallBtn", migrate: "lhmMigrate", repair: "lhmRepair" } as const}
+                    {@const act = { install: "lhmInstallBtn", migrate: "lhmMigrate", repair: "lhmRepair", update: "lhmUpdate" } as const}
                     <div class="row lhm-line">
                       <span class="sub grow" class:warnline={lhmLine.bad}>{tr(lhmLine.key)}</span>
                       {#if lhmLine.action}
@@ -1322,6 +1355,39 @@
                         value={settings.lhmPort}
                         onchange={setLhmPort}
                       />
+                    </div>
+                  {/if}
+                {/snippet}
+              </SettingRow>
+              <SettingRow icon="folder" title={tr("csvLog")} desc={tr("csvLogDesc")} tip={tr("csvLogTip")}>
+                <button
+                  class="switch"
+                  class:on={settings.csvLog}
+                  role="switch"
+                  aria-checked={settings.csvLog}
+                  aria-label={tr("csvLog")}
+                  onclick={() => {
+                    settings.csvLog = !settings.csvLog;
+                    settings.save();
+                  }}><i></i></button
+                >
+                {#snippet body()}
+                  {#if settings.csvLog}
+                    <div class="row choice">
+                      <span class="sub">{tr("csvEvery")}</span>
+                      <div class="seg" role="group" aria-label={tr("csvEvery")}>
+                        {#each CSV_EVERY as secs (secs)}
+                          <button
+                            class:on={settings.csvEvery === secs}
+                            aria-pressed={settings.csvEvery === secs}
+                            onclick={() => {
+                              settings.csvEvery = secs;
+                              settings.save();
+                            }}>{secs} {tr("secShort")}</button
+                          >
+                        {/each}
+                      </div>
+                      <button class="small-btn" onclick={() => invoke("open_csv_folder").catch(() => {})}>{tr("csvOpen")}</button>
                     </div>
                   {/if}
                 {/snippet}
@@ -1364,7 +1430,7 @@
               </SettingRow>
             </SettingGroup>
             <SettingGroup>
-              <SettingRow icon="tray" title={tr("trayIcon")} desc={tr("trayIconTip")}>
+              <SettingRow icon="tray" title={tr("trayIcon")} desc={tr("trayIconTip")} tip={tr("trayIconMore")}>
                 <div class="seg wrap" role="group" aria-label={tr("trayIcon")}>
                   {#each TRAY_ICONS as id (id)}
                     <button
@@ -1377,6 +1443,9 @@
                     >
                   {/each}
                 </div>
+                {#snippet body()}
+                  {#if trayNoTemp}<p class="sub warnline">{tr("trayNoTemp")}</p>{/if}
+                {/snippet}
               </SettingRow>
               <SettingRow icon="history" title={tr("chartHistory")} desc={tr("chartHistoryDesc")} tip={tr("chartHistoryTip")}>
                 <div class="seg wrap" role="group" aria-label={tr("chartHistory")}>
@@ -1417,7 +1486,7 @@
               {#each settings.tileSets[modTab] as tile, i (tile.id)}
                 {#if !unlisted(tile.id)}
                 {@const missingHw = absent(tile.id)}
-                <SettingRow icon={tile.id} title={tr(tileKey[tile.id])} desc={missingHw ? tr(missingHw) : ""}>
+                <SettingRow icon={tile.id} title={tr(tileKey[tile.id])} desc={missingHw ? tr(missingHw) : tile.id === "gpu" && gpuLimitOff ? tr("gpuLimitOff") : ""}>
                   {#if DETAIL[tile.id] && modTab === "advanced"}
                     <button
                       class="icon-btn sm"

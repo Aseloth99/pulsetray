@@ -14,7 +14,7 @@
   import { bootSinceLine } from "../boot";
   import { inBadge } from "../tiledetail";
 
-  let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
+  let { m, adv, span, onHistory }: { m: Metrics; adv: boolean; span: number; onHistory?: () => void } = $props();
 
   const info = $derived.by(() => {
     const n = m.netAdapter;
@@ -71,6 +71,13 @@
   badgeTip={adv ? badgeTip : undefined}
   badgePick={adv ? caps.quick("network", "badge") : undefined}
 >
+  {#snippet actions()}
+    {#if onHistory}
+      <button class="icon-btn sm" aria-label={tr("dataUsage")} use:tip={tr("dataUsage")} onclick={onHistory}>
+        <Icon name="history" size={14} />
+      </button>
+    {/if}
+  {/snippet}
   {#if adv}
     <div class="stack">
       <div class="pair">

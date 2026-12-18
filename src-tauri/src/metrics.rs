@@ -127,6 +127,14 @@ pub struct Metrics {
     /// How far Windows lets the CPU run and why not further (pdh.rs `CpuLimit`; its `reasons` are empty while nothing
     /// limits it); `None` where Windows has no such counters.
     pub cpu_limit: Option<CpuLimit>,
+    /// Why the CPU runs below full speed, from a measured source only (cpulimit.rs): "power", "current", "thermal",
+    /// "os"; empty: the source shows no limit reached; None: nothing measures it on this PC.
+    pub cpu_limit_reasons: Option<Vec<&'static str>>,
+    /// Where `cpu_limit_reasons` comes from: "smu" (the AMD firmware's limiters), "msr" (the CPU's throttle status
+    /// bits), "os" (Windows' counters); None with it.
+    pub cpu_limit_source: Option<&'static str>,
+    /// The measured limiters themselves (value / limit of PPT, TDC, EDC, temperature), for the tooltip.
+    pub cpu_limiters: Option<crate::cpulimit::Limiters>,
     // Memory
     pub mem_total: u64,
     pub mem_used: u64,
@@ -206,6 +214,8 @@ pub struct Features {
     pub ping: bool,
     /// An alert is switched on: drive space, commit and drive health are also read while the popup is closed.
     pub alerts: bool,
+    /// The CSV log is on (csvlog.rs): what limits the CPU is also read while the popup is closed.
+    pub log: bool,
 }
 
 /// Slower-changing / costlier values, refreshed on their own cadence and reused in between.
@@ -234,6 +244,8 @@ struct Cache {
     cpu_temp_src: &'static str,
     cpu_power_src: &'static str,
     cpu_limit: Option<CpuLimit>,
+    /// The CPU's limiters from Sensor Support and HWiNFO together (cpulimit.rs `merge`).
+    cpu_limiters: Option<crate::cpulimit::Limiters>,
     gpus: Vec<GpuNow>,
     npus: Vec<NpuNow>,
     /// The last answer of LibreHardwareMonitor (copied every tick, see lhm.rs).
@@ -683,6 +695,10 @@ impl Sampler {
         let mut gpus = c.gpus.clone();
         let mut sensors = c.sensors.clone();
         fill_gpu_sensors(&mut gpus, &mut sensors.sensors);
+        let (cpu_limit_reasons, cpu_limit_source) = crate::cpulimit::decide(
+            c.cpu_limiters.as_ref(),
+            c.cpu_limit.as_ref().map(|l| !l.reasons.is_empty()),
+        );
         Metrics {
             ts_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -700,6 +716,9 @@ impl Sampler {
             cpu_temp_src: c.cpu_temp_src,
             cpu_power_src: c.cpu_power_src,
             cpu_limit: c.cpu_limit.clone(),
+            cpu_limit_reasons,
+            cpu_limit_source,
+            cpu_limiters: c.cpu_limiters.filter(|_| cpu_limit_source.is_some_and(|s| s != "os")),
             mem_total: self.sys.total_memory(),
             mem_used: match c.mem_modified {
                 Some(modified) => ram_in_use(self.sys.total_memory(), self.sys.available_memory(), modified),
@@ -812,7 +831,7 @@ impl Sampler {
             }
             c.core_mhz = if visible { p.core_mhz() } else { Vec::new() };
             // Only the open popup (and the command line, which samples as visible) shows it.
-            c.cpu_limit = if visible { p.cpu_limit() } else { None };
+            c.cpu_limit = if visible || f.log { p.cpu_limit() } else { None };
         }
         let (win_temp, win_power) = match &self.pdh {
             Some(p) => (self.cpu_temp_filter.filter(p.cpu_temp_c()), p.cpu_power_w()),
@@ -826,6 +845,12 @@ impl Sampler {
         c.sensors = crate::lhm::report();
         (c.cpu_temp, c.cpu_temp_src) = pick_cpu_temp(ext.temp, c.sensors.sensors.cpu_temp_c, win_temp);
         (c.cpu_power, c.cpu_power_src) = pick_cpu_power(ext.power, win_power, c.sensors.sensors.cpu_power_w);
+        // The CPU firmware's limiters: measured by Sensor Support (its SMU helper first, then what LHM names) or
+        // HWiNFO, or not at all (cpulimit.rs). The helper's section is only read while the feature is on.
+        let tried = crate::lhmsetup::smu_tried();
+        let smu = if c.sensors.status == crate::lhm::Status::Off { crate::smu::Read::default() } else { crate::smu::read(tried) };
+        (c.sensors.smu, c.sensors.smu_why, c.sensors.smu_tried) = (smu.state, smu.why, tried && !smu.state.is_empty());
+        c.cpu_limiters = crate::cpulimit::merge(crate::cpulimit::merge(smu.limiters, c.sensors.sensors.cpu_limits), ext.limiters);
         // Every tick: the memory chart's page-file line is part of the history.
         c.pagefile = crate::procs::pagefile();
         if c.cpu_freq == 0 {
@@ -1250,7 +1275,7 @@ mod bench {
         let path = std::env::var("PULSETRAY_DUMP").expect("PULSETRAY_DUMP names the output file");
         let secs: usize = std::env::var("PULSETRAY_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(15);
         let mut s = Sampler::new(None);
-        let all = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: false, alerts: true };
+        let all = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: false, alerts: true, log: false };
         let mut m = s.sample(true, all);
         let mut series = Vec::new();
         for _ in 0..secs {
@@ -1280,7 +1305,7 @@ mod bench {
     #[ignore = "timing benchmark: run with --ignored --nocapture"]
     fn sample_cost() {
         let mut s = Sampler::new(None);
-        let all = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: true, alerts: true };
+        let all = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: true, alerts: true, log: false };
         let none = Features::default();
         for (name, vis, f) in [
             ("hidden/no tiles", false, none),

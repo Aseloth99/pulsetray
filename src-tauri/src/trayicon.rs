@@ -1,5 +1,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
-//! The live tray icon: the current CPU, GPU or RAM percentage drawn as a number on a coloured square.
+//! The live tray icon: the current CPU, GPU or RAM percentage, or the CPU or GPU temperature, drawn as a number on
+//! a coloured square (a temperature's square turns amber, then red, as it nears its alert threshold).
 //!
 //! The digits are rendered by GDI (Segoe UI Bold, grey-scale anti-aliasing) white on black into a scratch
 //! bitmap, whose brightness then serves as the text's coverage; that ink is centred on the square. Three
@@ -12,6 +13,10 @@ pub enum Mode {
     Cpu,
     Gpu,
     Ram,
+    /// °C: the CPU temperature (where it is measured: HWiNFO / Afterburner, sensor support, Windows).
+    CpuTemp,
+    /// °C: the main GPU's temperature (NVIDIA, AMD, Intel driver sensors, or sensor support).
+    GpuTemp,
 }
 
 impl Mode {
@@ -20,26 +25,58 @@ impl Mode {
             "cpu" => Mode::Cpu,
             "gpu" => Mode::Gpu,
             "ram" => Mode::Ram,
+            "cputemp" => Mode::CpuTemp,
+            "gputemp" => Mode::GpuTemp,
             _ => Mode::Logo,
         }
     }
 
     pub fn from_u8(v: u8) -> Mode {
-        [Mode::Logo, Mode::Cpu, Mode::Gpu, Mode::Ram].get(v as usize).copied().unwrap_or(Mode::Logo)
+        [Mode::Logo, Mode::Cpu, Mode::Gpu, Mode::Ram, Mode::CpuTemp, Mode::GpuTemp].get(v as usize).copied().unwrap_or(Mode::Logo)
     }
 
     pub fn as_u8(self) -> u8 {
         self as u8
     }
 
+    /// A temperature (°C) rather than a percentage.
+    pub fn is_temp(self) -> bool {
+        matches!(self, Mode::CpuTemp | Mode::GpuTemp)
+    }
+
+    /// The highest number shown: 100 % or, for a temperature, 3 digits' worth.
+    fn top(self) -> f64 {
+        if self.is_temp() { 150.0 } else { 100.0 }
+    }
+
     /// Square colour: the module colours of the popup, darkened so white digits stay readable on it.
     fn color(self) -> [u8; 3] {
         match self {
-            Mode::Cpu => [0x2f, 0x62, 0xd8],
-            Mode::Gpu => [0xc8, 0x2a, 0x62],
+            Mode::Cpu | Mode::CpuTemp => [0x2f, 0x62, 0xd8],
+            Mode::Gpu | Mode::GpuTemp => [0xc8, 0x2a, 0x62],
             Mode::Ram => [0x76, 0x45, 0xd0],
             Mode::Logo => [0x40, 0x40, 0x40],
         }
+    }
+}
+
+/// Amber and red squares (dark enough for white digits): a temperature within 10 °C of its alert threshold, and at
+/// or above it.
+const WARM: [u8; 3] = [0xa8, 0x5c, 0x00];
+const HOT: [u8; 3] = [0xc0, 0x24, 0x24];
+
+/// The square's colour for `value` in `mode`; `alert_at`: the temperature alert's threshold for this part (the
+/// same °C the notification uses).
+pub fn square_color(mode: Mode, value: u32, alert_at: u32) -> [u8; 3] {
+    if !mode.is_temp() {
+        return mode.color();
+    }
+    if value >= alert_at {
+        HOT
+    } else if value + 10 >= alert_at {
+        WARM
+    } else {
+        mode.color()
     }
 }
 
@@ -64,7 +101,7 @@ impl Smoother {
     /// The number to show for `raw` (0..100), measured `dt_secs` after the previous reading. `None` (the logo, no
     /// value yet) shows nothing and forgets the past, as does a switch to another mode.
     pub fn push(&mut self, mode: Mode, raw: Option<f64>, dt_secs: f64) -> Option<u32> {
-        let Some(raw) = raw.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 100.0)) else {
+        let Some(raw) = raw.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, mode.top())) else {
             self.value = None;
             return None;
         };
@@ -77,7 +114,7 @@ impl Smoother {
         };
         self.mode = mode;
         self.value = Some(v);
-        Some(v.round().clamp(0.0, 100.0) as u32)
+        Some(v.round().clamp(0.0, mode.top()) as u32)
     }
 }
 
@@ -95,11 +132,11 @@ pub fn icon_size() -> u32 {
     16
 }
 
-/// `value` (0..100) as an RGBA icon of `size` x `size` pixels.
-pub fn render(mode: Mode, value: u32, size: u32) -> Option<Vec<u8>> {
-    let text = value.min(100).to_string();
+/// `value` (0..100 %, or °C) as an RGBA icon of `size` x `size` pixels on a square of `bg` (`square_color`).
+pub fn render(mode: Mode, value: u32, size: u32, bg: [u8; 3]) -> Option<Vec<u8>> {
+    let text = value.min(mode.top() as u32).to_string();
     let ink = text_coverage(&text, size)?;
-    Some(compose(&ink, size, mode.color()))
+    Some(compose(&ink, size, bg))
 }
 
 /// Text coverage (0..255) cropped to its ink, with its width and height.
@@ -276,11 +313,32 @@ mod tests {
 
     #[test]
     fn modes_round_trip() {
-        for m in [Mode::Logo, Mode::Cpu, Mode::Gpu, Mode::Ram] {
+        for m in [Mode::Logo, Mode::Cpu, Mode::Gpu, Mode::Ram, Mode::CpuTemp, Mode::GpuTemp] {
             assert_eq!(Mode::from_u8(m.as_u8()), m);
         }
         assert_eq!(Mode::parse("gpu"), Mode::Gpu);
+        assert_eq!(Mode::parse("cputemp"), Mode::CpuTemp);
+        assert_eq!(Mode::parse("gputemp"), Mode::GpuTemp);
         assert_eq!(Mode::parse("anything"), Mode::Logo);
+        // the stored numbers of the older modes stay what they were
+        assert_eq!((Mode::Cpu.as_u8(), Mode::Gpu.as_u8(), Mode::Ram.as_u8()), (1, 2, 3));
+    }
+
+    #[test]
+    fn a_temperature_square_warms_up_towards_its_alert() {
+        assert_eq!(square_color(Mode::GpuTemp, 60, 85), Mode::Gpu.color());
+        assert_eq!(square_color(Mode::GpuTemp, 74, 85), Mode::Gpu.color());
+        assert_eq!(square_color(Mode::GpuTemp, 75, 85), WARM, "within 10 °C");
+        assert_eq!(square_color(Mode::GpuTemp, 85, 85), HOT, "at the threshold");
+        assert_eq!(square_color(Mode::CpuTemp, 95, 90), HOT);
+        assert_eq!(square_color(Mode::CpuTemp, 50, 90), Mode::Cpu.color());
+        // a percentage keeps its colour at 100
+        assert_eq!(square_color(Mode::Cpu, 100, 90), Mode::Cpu.color());
+        // temperatures go past 100; percentages don't
+        let mut s = Smoother::new();
+        assert_eq!(s.push(Mode::CpuTemp, Some(104.4), 1.0), Some(104));
+        assert_eq!(s.push(Mode::CpuTemp, Some(900.0), 600.0), Some(150));
+        assert_eq!(s.push(Mode::Cpu, Some(104.0), 1.0), Some(100));
     }
 
     #[test]
@@ -328,11 +386,12 @@ mod tests {
     #[cfg(windows)]
     fn every_value_fits_inside_the_icon_with_a_margin() {
         for size in [16u32, 20, 24, 32] {
-            for v in [0u32, 7, 42, 88, 100] {
+            // 105 and 150: a temperature past 100 °C keeps its three digits inside too
+            for v in [0u32, 7, 42, 88, 100, 105, 150] {
                 let ink = text_coverage(&v.to_string(), size).expect("text is drawn");
                 assert!(ink.w as u32 <= size - 2 && ink.h as u32 <= size - 2, "{v} at {size}px: {}x{}", ink.w, ink.h);
                 assert!(ink.h as u32 >= size / 2, "{v} at {size}px is too small to read: {} px tall", ink.h);
-                let icon = render(Mode::Cpu, v, size).unwrap();
+                let icon = render(Mode::CpuTemp, v, size, square_color(Mode::CpuTemp, v, 90)).unwrap();
                 assert_eq!(icon.len(), (size * size * 4) as usize);
             }
         }
@@ -343,10 +402,10 @@ mod tests {
     fn drawing_many_icons_leaks_no_gdi_objects() {
         use windows::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS};
         let count = || unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
-        render(Mode::Cpu, 1, 24); // first call may set up GDI's own caches
+        render(Mode::Cpu, 1, 24, Mode::Cpu.color()); // first call may set up GDI's own caches
         let before = count();
         for v in 0..300 {
-            render(Mode::Gpu, v % 101, 24).unwrap();
+            render(Mode::Gpu, v % 101, 24, Mode::Gpu.color()).unwrap();
         }
         assert!(count() <= before + 2, "GDI objects grew from {before} to {}", count());
     }
@@ -358,8 +417,8 @@ mod tests {
         let dir = std::env::temp_dir().join("pulsetray-tray-icons");
         std::fs::create_dir_all(&dir).unwrap();
         for size in [16u32, 24, 32] {
-            for (mode, v) in [(Mode::Cpu, 100u32), (Mode::Cpu, 7), (Mode::Gpu, 85), (Mode::Ram, 71)] {
-                let rgba = render(mode, v, size).unwrap();
+            for (mode, v) in [(Mode::Cpu, 100u32), (Mode::Cpu, 7), (Mode::Gpu, 85), (Mode::Ram, 71), (Mode::CpuTemp, 52), (Mode::CpuTemp, 84), (Mode::GpuTemp, 88), (Mode::CpuTemp, 103)] {
+                let rgba = render(mode, v, size, square_color(mode, v, if mode == Mode::GpuTemp { 85 } else { 90 })).unwrap();
                 let png = crate::apps::encode_png(&rgba, size, size).unwrap();
                 std::fs::write(dir.join(format!("{mode:?}-{v}-{size}.png")), png).unwrap();
             }

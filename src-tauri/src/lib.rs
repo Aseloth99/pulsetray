@@ -1,3 +1,4 @@
+mod adl;
 mod apps;
 mod alerts;
 mod autostart;
@@ -8,6 +9,9 @@ mod cli;
 mod cli_exe_tests;
 mod cli_io;
 mod control;
+mod cpulimit;
+mod csvlog;
+mod datausage;
 mod diskhealth;
 mod extsensors;
 mod fps;
@@ -17,6 +21,7 @@ mod hardware;
 mod history;
 mod hud;
 mod lhm;
+mod levelzero;
 mod lhmsetup;
 mod metrics;
 mod pdh;
@@ -24,6 +29,8 @@ mod ping;
 mod pingstate;
 mod procs;
 mod remote_notice;
+mod smu;
+mod smuhelper;
 mod tektik;
 mod toast;
 mod trayicon;
@@ -164,6 +171,10 @@ struct AppState {
     alerts: Mutex<alerts::AlertConfig>,
     /// The last battery report (powercfg takes a second or two; the history changes slowly).
     battery_report: Mutex<Option<(Instant, batteryreport::BatteryHistory)>>,
+    /// The data usage page is reading Windows' records for the days before (datausage.rs `fill_in`).
+    data_fill: AtomicBool,
+    /// Settings > General > CSV Log (csvlog.rs).
+    csv_log: Mutex<csvlog::Config>,
     /// FPS of the app in front for the mini gauge (a trace session, only while the gauge shows FPS).
     fps: Mutex<fps::FpsMeter>,
 }
@@ -236,7 +247,8 @@ fn set_proc_affinity(name: String, pids: Vec<u32>, cores: Vec<u32>) -> control::
     control::set_affinity(&name, &pids, &cores)
 }
 
-/// Tray icon: "logo" or a live "cpu" / "gpu" / "ram" number (Settings > Appearance).
+/// Tray icon: "logo", a live "cpu" / "gpu" / "ram" percentage or a "cputemp" / "gputemp" temperature (Settings >
+/// Appearance).
 #[tauri::command]
 fn set_tray_icon(state: AppStateRef<'_>, mode: String) {
     state.tray_mode.store(trayicon::Mode::parse(&mode).as_u8(), Ordering::Relaxed);
@@ -318,8 +330,69 @@ fn set_alerts(state: AppStateRef<'_>, config: alerts::AlertConfig) {
     *state.alerts.lock().unwrap() = config.sanitized();
 }
 
+/// Settings > General > CSV Log: on or off, and the seconds between rows.
+#[tauri::command]
+fn set_csv_log(state: AppStateRef<'_>, config: csvlog::Config) {
+    *state.csv_log.lock().unwrap() = config.sanitized();
+}
+
+/// "Open Folder" next to the CSV log: Documents\PulseTray Logs in Explorer (made first if it isn't there yet).
+#[tauri::command]
+fn open_csv_folder() -> bool {
+    let Some(dir) = csvlog::folder() else { return false };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    std::process::Command::new("explorer.exe").arg(&dir).spawn().is_ok()
+}
+
 /// Battery history page: Windows' battery report, at most every 10 minutes unless `force`.
 /// Errors: "no_battery" (a PC without one) or powercfg's own message.
+/// The data usage page's daily chart: the last 31 days, the finished ones as PulseTray counted them (or from
+/// Windows' records, for days it did not), today as the Network tile counts it. `reading`: Windows' records for
+/// days not read yet are being read; a "data-usage" event follows when they are.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DataDays {
+    days: Vec<datausage::Day>,
+    reading: bool,
+}
+
+/// Async: the files are read off the UI's thread.
+#[tauri::command]
+async fn data_usage_days(app: AppHandle) -> DataDays {
+    let Ok(dir) = app.path().app_data_dir() else { return DataDays { days: Vec::new(), reading: false } };
+    let state = app.state::<Arc<AppState>>().inner().clone();
+    let today = {
+        let m = state.latest.lock().unwrap();
+        (m.net_today_down, m.net_today_up)
+    };
+    let read = {
+        let dir = dir.clone();
+        tauri::async_runtime::spawn_blocking(move || (datausage::needs_fill_in(&dir), usage::load_past(&dir)))
+    };
+    let (reading, past) = read.await.unwrap_or_default();
+    if reading && !state.data_fill.swap(true, Ordering::SeqCst) {
+        let (app, dir) = (app.clone(), dir.clone());
+        std::thread::spawn(move || {
+            datausage::fill_in(&dir);
+            if let Some(s) = app.try_state::<Arc<AppState>>() {
+                s.data_fill.store(false, Ordering::SeqCst);
+            }
+            let _ = app.emit("data-usage", ());
+        });
+    }
+    DataDays { days: datausage::days(&datausage::dates(), &past, today), reading }
+}
+
+/// The data usage page's app list: what each app moved over the network in `range` ("hour", "today", "month"),
+/// from Windows' own records.
+#[tauri::command]
+async fn data_usage_apps(app: AppHandle, range: String) -> Result<datausage::AppsUsage, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || datausage::apps(&range, &dir)).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn battery_history(app: AppHandle, force: bool) -> Result<batteryreport::BatteryHistory, String> {
     let state = app.state::<Arc<AppState>>().inner().clone();
@@ -354,7 +427,7 @@ fn set_features(
     ping: bool,
 ) {
     let npu = npu.unwrap_or(false);
-    *state.features.lock().unwrap() = Features { processes, gpu, npu, battery, wifi, ping, alerts: false };
+    *state.features.lock().unwrap() = Features { processes, gpu, npu, battery, wifi, ping, alerts: false, log: false };
 }
 
 #[tauri::command]
@@ -1940,23 +2013,51 @@ fn tooltip(m: &Metrics, lang: &str) -> String {
     s
 }
 
-/// The reading behind the tray icon's number in `mode` (None: the logo, or no value yet, e.g. no GPU); it is smoothed
-/// (trayicon::Smoother) before it is drawn.
+/// The tooltip's line for a temperature in the tray icon (the square alone doesn't say it is °C, not %).
+fn tray_temp_line(mode: trayicon::Mode, m: &Metrics, lang: &str) -> Option<String> {
+    let tr = lang == "tr";
+    let (what, v) = match mode {
+        trayicon::Mode::CpuTemp => (if tr { "İşlemci" } else { "CPU" }, tray_value(mode, m)?),
+        trayicon::Mode::GpuTemp => (if tr { "Ekran kartı" } else { "GPU" }, tray_value(mode, m)?),
+        _ => return None,
+    };
+    Some(format!("{what} {} °C", v.round() as i64))
+}
+
+/// The reading behind the tray icon's number in `mode` (None: the logo, or no value yet, e.g. no GPU, or no
+/// temperature sensor); it is smoothed (trayicon::Smoother) before it is drawn.
 fn tray_value(mode: trayicon::Mode, m: &Metrics) -> Option<f64> {
+    // The GPU with the most dedicated memory, like the GPU tile (the dGPU over the iGPU).
+    let gpu = || m.gpus.iter().max_by_key(|g| g.vram_total);
     let v = match mode {
         trayicon::Mode::Logo => return None,
         trayicon::Mode::Cpu => (m.cpu_cores > 0).then_some(m.cpu_usage as f64)?,
         trayicon::Mode::Ram => (m.mem_total > 0).then(|| m.mem_used as f64 / m.mem_total as f64 * 100.0)?,
-        // The GPU with the most dedicated memory, like the GPU tile (the dGPU over the iGPU).
-        trayicon::Mode::Gpu => m.gpus.iter().max_by_key(|g| g.vram_total).map(|g| g.usage as f64)?,
+        trayicon::Mode::Gpu => gpu().map(|g| g.usage as f64)?,
+        // Temperatures as the tiles show them: measured, or nothing (the logo).
+        trayicon::Mode::CpuTemp => return m.cpu_temp_c.filter(|t| t.is_finite() && *t > 0.0).map(|t| t as f64),
+        trayicon::Mode::GpuTemp => return gpu()?.sensors.temp_c.filter(|t| t.is_finite() && *t > 0.0).map(|t| t as f64),
     };
     Some(v.clamp(0.0, 100.0))
+}
+
+/// The temperature alert's threshold for the part the tray icon shows (its square turns amber and red towards it).
+fn tray_alert_at(mode: trayicon::Mode, alerts: &alerts::AlertConfig) -> u32 {
+    match mode {
+        trayicon::Mode::GpuTemp => alerts.gpu_temp as u32,
+        _ => alerts::CPU_TEMP as u32,
+    }
 }
 
 // ------------------------------------------------------------------ app
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Sensor Support's SMU helper (`--sensor-smu`, smuhelper.rs): a copy of PulseTray that runs as SYSTEM, reads the
+    // CPU's PM table and never returns; nothing of the app below runs in it.
+    if let Some(code) = smuhelper::from_env() {
+        std::process::exit(code);
+    }
     // Command line (`--cli`, cli.rs): answers and exits before anything else. No unattended install, no hand-over to
     // a running PulseTray, no update probation, no Tauri, no window: it only reads the system's numbers.
     if let Some(code) = cli::from_env() {
@@ -1996,6 +2097,10 @@ pub fn run() {
             get_hardware,
             top_apps_at,
             battery_history,
+            data_usage_days,
+            data_usage_apps,
+            set_csv_log,
+            open_csv_folder,
             set_alerts,
             set_popup_width,
             set_popup_height,
@@ -2111,6 +2216,8 @@ pub fn run() {
                 hud_pos_dirty: AtomicBool::new(false),
                 alerts: Mutex::new(alerts::AlertConfig::default()),
                 battery_report: Mutex::new(None),
+                data_fill: AtomicBool::new(false),
+                csv_log: Mutex::new(csvlog::Config::default()),
                 // one session name per app identifier: a test build must not stop the installed copy's
                 fps: Mutex::new(fps::FpsMeter::new(format!("PulseTray FPS ({})", app.config().identifier))),
             });
@@ -2300,9 +2407,11 @@ pub fn run() {
                 let mut hidden_since: Option<Instant> = None;
                 let mut menu_hidden_since: Option<Instant> = None;
                 // What the tray icon shows now: mode and number (None = the logo).
-                let mut drawn: (trayicon::Mode, Option<u32>) = (trayicon::Mode::Logo, None);
+                let mut drawn: (trayicon::Mode, Option<u32>, u32) = (trayicon::Mode::Logo, None, 0);
                 // Calms the per-reading jitter of that number (a light moving average), and when the last reading was.
                 let mut tray_smooth = trayicon::Smoother::new();
+                // Documents\PulseTray Logs, looked up again whenever a file is opened
+                let mut csv = csvlog::Logger::new(None);
                 let mut last_tick: Option<Instant> = None;
                 let mut loops: u64 = 0;
                 // The screens as the mini gauge last saw them (see `monitor_layout`).
@@ -2377,9 +2486,14 @@ pub fn run() {
                     let tray_mode = trayicon::Mode::from_u8(state.tray_mode.load(Ordering::Relaxed));
                     // A GPU number in the tray (or on the mini gauge: load or VRAM) needs the GPU counters even when the
                     // GPU tile is off.
-                    features.gpu |= tray_mode == trayicon::Mode::Gpu || (hud_shown && (hud_cfg.shows("gpu") || hud_cfg.shows("vram")));
+                    features.gpu |= matches!(tray_mode, trayicon::Mode::Gpu | trayicon::Mode::GpuTemp)
+                        || (hud_shown && (hud_cfg.shows("gpu") || hud_cfg.shows("vram")));
                     let alert_cfg = state.alerts.lock().unwrap().clone();
                     features.alerts = alert_cfg.any();
+                    // The CSV log has columns for the GPUs and what limits the CPU: read them in the tray too.
+                    let log_cfg = *state.csv_log.lock().unwrap();
+                    features.log = log_cfg.on;
+                    features.gpu |= log_cfg.on;
                     // The temperature alert needs the GPU sensors in the background too.
                     features.gpu |= alert_cfg.temp;
                     // Sensor support (LibreHardwareMonitor) is asked more often while the popup shows its values.
@@ -2420,12 +2534,17 @@ pub fn run() {
                     }
                     let dt = last_tick.map_or(0.0, |t| tick_start.duration_since(t).as_secs_f64());
                     last_tick = Some(tick_start);
-                    let want = (tray_mode, tray_smooth.push(tray_mode, tray_value(tray_mode, &m), dt));
+                    let want = (
+                        tray_mode,
+                        tray_smooth.push(tray_mode, tray_value(tray_mode, &m), dt),
+                        tray_alert_at(tray_mode, &alert_cfg),
+                    );
                     if want != drawn {
                         let icon = match want {
-                            (mode, Some(v)) if mode != trayicon::Mode::Logo => {
+                            (mode, Some(v), alert_at) if mode != trayicon::Mode::Logo => {
                                 let size = trayicon::icon_size();
-                                trayicon::render(mode, v, size).map(|px| tauri::image::Image::new_owned(px, size, size))
+                                let bg = trayicon::square_color(mode, v, alert_at);
+                                trayicon::render(mode, v, size, bg).map(|px| tauri::image::Image::new_owned(px, size, size))
                             }
                             _ => logo.clone(),
                         };
@@ -2437,12 +2556,21 @@ pub fn run() {
                     // The tooltip only needs to be roughly current: refresh it every ~5 s, and only on change.
                     if last_tip.elapsed() >= Duration::from_secs(5) {
                         // (a language switch changes the text, so it shows at the next refresh)
-                        let tip = tooltip(&m, &state.lang.lock().unwrap());
+                        let lang = state.lang.lock().unwrap().clone();
+                        let mut tip = tooltip(&m, &lang);
+                        if let Some(t) = tray_temp_line(tray_mode, &m, &lang) {
+                            tip.push('\n');
+                            tip.push_str(&t);
+                        }
                         if tip != last_tip_text {
                             let _ = tray.set_tooltip(Some(tip.clone()));
                             last_tip_text = tip;
                         }
                         last_tip = Instant::now();
+                    }
+                    if log_cfg.on || csv.is_open() {
+                        let (date, time) = csvlog::local_now();
+                        csv.tick(log_cfg, &m, &state.lang.lock().unwrap(), &date, &time, Instant::now());
                     }
                     state.history.lock().unwrap().push(&m);
                     if visible {
@@ -2650,6 +2778,41 @@ mod tests {
         let m = Metrics { cpu_usage: 12.4, mem_used: 5, mem_total: 10, ..Default::default() };
         let t = tooltip(&m, "en");
         assert!(t.contains("CPU 12%") && t.contains("RAM 50%") && !t.contains("Battery"), "{t}");
+    }
+
+    #[test]
+    fn the_tray_shows_measured_temperatures_or_the_logo() {
+        use trayicon::Mode;
+        let mut m = Metrics { cpu_cores: 12, cpu_temp_c: Some(61.4), ..Default::default() };
+        assert_eq!(tray_value(Mode::CpuTemp, &m), Some(61.4f32 as f64));
+        m.cpu_temp_c = None;
+        assert_eq!(tray_value(Mode::CpuTemp, &m), None, "no sensor: the logo, not a guess");
+        m.cpu_temp_c = Some(f32::NAN);
+        assert_eq!(tray_value(Mode::CpuTemp, &m), None);
+        // the main GPU (the most dedicated memory), like the GPU tile
+        let gpu = |vram: u64, temp: Option<f32>| {
+            let mut g = metrics::GpuNow { vram_total: vram, ..Default::default() };
+            g.sensors.temp_c = temp;
+            g
+        };
+        m.gpus = vec![gpu(512 << 20, Some(48.0)), gpu(12 << 30, Some(71.0))];
+        assert_eq!(tray_value(Mode::GpuTemp, &m), Some(71.0));
+        m.gpus = vec![gpu(512 << 20, Some(48.0)), gpu(12 << 30, None)];
+        assert_eq!(tray_value(Mode::GpuTemp, &m), None, "the main GPU's sensor, not another card's");
+        m.gpus.clear();
+        assert_eq!(tray_value(Mode::GpuTemp, &m), None);
+        // the square warms up towards the alert's own threshold
+        let cfg = alerts::AlertConfig { gpu_temp: 80, ..Default::default() };
+        assert_eq!(tray_alert_at(Mode::GpuTemp, &cfg), 80);
+        assert_eq!(tray_alert_at(Mode::CpuTemp, &cfg), 90);
+        // the tooltip says what the number is
+        m.cpu_temp_c = Some(61.6);
+        assert_eq!(tray_temp_line(Mode::CpuTemp, &m, "tr").as_deref(), Some("İşlemci 62 °C"));
+        assert_eq!(tray_temp_line(Mode::CpuTemp, &m, "en").as_deref(), Some("CPU 62 °C"));
+        assert_eq!(tray_temp_line(Mode::Cpu, &m, "en"), None);
+        assert_eq!(tray_temp_line(Mode::GpuTemp, &m, "en"), None, "no GPU: no line");
+        m.cpu_temp_c = None;
+        assert_eq!(tray_temp_line(Mode::CpuTemp, &m, "en"), None);
     }
 
     #[test]

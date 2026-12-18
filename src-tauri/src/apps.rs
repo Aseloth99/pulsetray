@@ -22,17 +22,25 @@ pub struct AppInfo {
 /// Icon per exe path (None = the file has none). Extracting one takes a few milliseconds; the list repeats.
 static ICONS: Mutex<Option<HashMap<String, Option<String>>>> = Mutex::new(None);
 
+/// The icon of the exe at `path` (a `data:` URL), from the same cache as the app list's.
+pub fn icon_of(path: &str) -> Option<String> {
+    if let Some(hit) = ICONS.lock().unwrap().as_ref().and_then(|c| c.get(path)) {
+        return hit.clone();
+    }
+    // extracted without the lock (it can take a while): the process list and the data usage page don't wait on
+    // each other; two that ask at once both extract, the first answer stays
+    let icon = icon_png(path, ICON_PX).map(|png| data_url(&png));
+    let mut cache = ICONS.lock().unwrap();
+    cache.get_or_insert_with(HashMap::new).entry(path.to_string()).or_insert(icon).clone()
+}
+
 /// Name, path and icon for each app the list shows, from the first of its pids Windows answers for (the
 /// others may have exited already). Without any, the app just comes back without a path.
 pub fn infos(apps: &[(String, Vec<u32>)]) -> Vec<AppInfo> {
     apps.iter()
         .map(|(name, pids)| {
             let path = pids.iter().take(8).find_map(|&p| exe_path(p));
-            let icon = path.as_ref().and_then(|p| {
-                let mut cache = ICONS.lock().unwrap();
-                let cache = cache.get_or_insert_with(HashMap::new);
-                cache.entry(p.clone()).or_insert_with(|| icon_png(p, ICON_PX).map(|png| data_url(&png))).clone()
-            });
+            let icon = path.as_deref().and_then(icon_of);
             AppInfo { name: name.clone(), path, icon }
         })
         .collect()

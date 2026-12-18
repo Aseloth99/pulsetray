@@ -105,11 +105,14 @@ pub struct Sensors {
     pub drives: Vec<DriveReading>,
     /// The motherboard's name (the System tile's fallback where Windows names none).
     pub board: Option<String>,
+    /// The CPU firmware's limiters (AMD's PM table: PPT, TDC, EDC, thermal limit), where this LHM's table layout for
+    /// the CPU names both a value and its limit (see `cpu_limiters`).
+    pub cpu_limits: Option<crate::cpulimit::Limiters>,
 }
 
 impl Sensors {
     const fn empty() -> Self {
-        Self { cpu_temp_c: None, cpu_power_w: None, gpus: Vec::new(), drives: Vec::new(), board: None }
+        Self { cpu_temp_c: None, cpu_power_w: None, gpus: Vec::new(), drives: Vec::new(), board: None, cpu_limits: None }
     }
 }
 
@@ -151,6 +154,16 @@ pub struct Report {
     pub install: Install,
     /// The motherboard's name as LHM reads it.
     pub board: Option<String>,
+    /// The CPU's own limiters through Sensor Support's SMU helper (smu.rs `Read::state`): "na", "missing" (a Ryzen
+    /// 9000 whose set-up predates the helper: Settings offers the update), "stale", "unknown", "ok"; "" while the
+    /// feature is off; "failed" with `smu_why`. Filled in by the sampler.
+    pub smu: &'static str,
+    /// Why the SMU helper reads nothing (smu.rs `Read::why`): "module", "pawnio", "refused", "cpu", "start".
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub smu_why: &'static str,
+    /// This PulseTray version set the helper up already: no update is offered again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub smu_tried: bool,
     #[serde(skip)]
     pub sensors: Sensors,
 }
@@ -165,6 +178,7 @@ enum Unit {
     Rpm,
     Watt,
     Mhz,
+    Amp,
 }
 
 /// "45,0 °C" / "45.0 °C" / "113,0 °F" / "1200 RPM" / "65,3 W" / "4200 MHz" / "45.5" -> the number and its unit.
@@ -187,6 +201,7 @@ fn parse_display(s: &str) -> Option<(f32, Unit)> {
             "rpm" => Unit::Rpm,
             "w" => Unit::Watt,
             "mhz" => Unit::Mhz,
+            "a" => Unit::Amp,
             // the one-character forms of the two units
             "" if unit.contains('\u{2103}') => Unit::Celsius,
             "" if unit.contains('\u{2109}') => Unit::Fahrenheit,
@@ -260,6 +275,8 @@ enum What {
     Fan,
     Power,
     Clock,
+    /// Amperes (a CPU's TDC / EDC).
+    Current,
 }
 
 /// The hardware an identifier belongs to, by its first part: "/amdcpu/0", "/gpu-nvidia/0/temperature/0", "/nvme/1".
@@ -345,6 +362,7 @@ fn reading(obj: &Map<String, Value>) -> Option<(What, f32)> {
         "fan" => Some(What::Fan),
         "power" => Some(What::Power),
         "clock" => Some(What::Clock),
+        "current" => Some(What::Current),
         _ => None,
     });
     let by_id = obj.get("SensorId").and_then(Value::as_str).map(|id| {
@@ -357,6 +375,8 @@ fn reading(obj: &Map<String, Value>) -> Option<(What, f32)> {
             Some(What::Power)
         } else if id.contains("/clock/") {
             Some(What::Clock)
+        } else if id.contains("/current/") {
+            Some(What::Current)
         } else {
             None
         }
@@ -372,6 +392,7 @@ fn reading(obj: &Map<String, Value>) -> Option<(What, f32)> {
         Unit::Rpm => Some(What::Fan),
         Unit::Watt => Some(What::Power),
         Unit::Mhz => Some(What::Clock),
+        Unit::Amp => Some(What::Current),
         Unit::None => None,
     };
     let what = match (declared.flatten(), natural) {
@@ -548,6 +569,7 @@ fn build(walked: Walked) -> Sensors {
     if !packages.is_empty() {
         out.cpu_power_w = Some(packages.iter().sum());
     }
+    out.cpu_limits = cpu_nodes.first().and_then(|hw| cpu_limiters(&raw, *hw, out.cpu_temp_c));
 
     // GPUs and drives: one entry per hardware node, in the tree's order.
     let mut nodes: Vec<(usize, Kind)> = Vec::new();
@@ -608,6 +630,31 @@ fn build(walked: Walked) -> Sensors {
         }
     }
     out
+}
+
+/// The CPU firmware's limiters of one CPU node, as LHM names the readings of AMD's PM table: "CPU PPT" with
+/// "CPU PPT Limit" (W), "TDC" with "TDC Limit" and "EDC" with "EDC Limit" (A), the "Package" temperature (or the
+/// CPU's own) with "CPU Temperature Limit". A limiter counts only with both its value and its limit: LHM 0.9.6 has
+/// limits in no table layout (its Zen 4 one gives "CPU PPT" / "TDC" / "EDC" values alone, Zen 5 gives none); later
+/// versions name them for Zen 5 (table version 0x00621202). None without a single pair.
+fn cpu_limiters(raw: &[Raw], hw: usize, cpu_temp: Option<f32>) -> Option<crate::cpulimit::Limiters> {
+    use crate::cpulimit::{Limiters, Pair};
+    let find = |what: What, name: &str| {
+        raw.iter()
+            .find(|r| r.hw == hw && r.kind == Kind::Cpu && r.what == what && r.name.eq_ignore_ascii_case(name) && r.value.is_finite())
+            .map(|r| r.value)
+    };
+    let temp = find(What::Temp, "package").filter(|t| plausible_temp(*t)).or(cpu_temp);
+    let l = Limiters {
+        ppt: Pair::of(find(What::Power, "cpu ppt"), find(What::Power, "cpu ppt limit")),
+        tdc: Pair::of(find(What::Current, "tdc"), find(What::Current, "tdc limit")),
+        edc: Pair::of(find(What::Current, "edc"), find(What::Current, "edc limit")),
+        thm: Pair::of(temp, find(What::Temp, "cpu temperature limit").filter(|t| plausible_temp(*t))),
+        source: "smu",
+        origin: "lhm",
+        ..Limiters::default()
+    };
+    l.has_pairs().then_some(l)
 }
 
 /// LHM's `data.json` -> the compact model. None when the text is not LHM's tree at all (another program answers
@@ -815,7 +862,7 @@ pub fn report() -> Report {
     if s.status == Status::Ok && s.at.is_none_or(|t| t.elapsed() > STALE) {
         return Report { status: Status::Unavailable, install, ..Report::default() };
     }
-    Report { status: s.status, install, board: s.sensors.board.clone(), sensors: s.sensors.clone() }
+    Report { status: s.status, install, board: s.sensors.board.clone(), sensors: s.sensors.clone(), ..Report::default() }
 }
 
 /// What one question's result means for what is shown.
@@ -1189,6 +1236,111 @@ mod tests {
 
     fn drive(name: &str, temp_c: f32) -> DriveReading {
         DriveReading { name: name.into(), temp_c, warn_c: None, crit_c: None }
+    }
+
+    /// A Ryzen 5 9600X under full load as a later LHM shows it (Zen 5 PM table 0x00621202 names the limits):
+    /// the values Ryzen Master shows, on Turkish Windows.
+    fn zen5_with_limits(ppt: &str, tdc: &str) -> String {
+        tree(vec![hardware(
+            "AMD Ryzen 5 9600X",
+            "cpu.png",
+            "/amdcpu/0",
+            vec![
+                group("Powers", "power.png", vec![
+                    sensor("Package", "87,9 W", "Power", "/amdcpu/0/power/0"),
+                    sensor("CPU PPT Limit", "88,0 W", "Power", "/amdcpu/0/power/1"),
+                    sensor("CPU PPT", ppt, "Power", "/amdcpu/0/power/2"),
+                    sensor("PPT Fast Limit", "88,0 W", "Power", "/amdcpu/0/power/3"),
+                ]),
+                group("Currents", "power.png", vec![
+                    sensor("TDC Limit", "75,0 A", "Current", "/amdcpu/0/current/0"),
+                    sensor("EDC Limit", "150,0 A", "Current", "/amdcpu/0/current/1"),
+                    sensor("TDC", tdc, "Current", "/amdcpu/0/current/2"),
+                    sensor("EDC", "90,0 A", "Current", "/amdcpu/0/current/3"),
+                ]),
+                group("Temperatures", "temperature.png", vec![
+                    sensor("Core (Tctl/Tdie)", "64,0 °C", "Temperature", "/amdcpu/0/temperature/2"),
+                    sensor("CPU Temperature Limit", "95,0 °C", "Temperature", "/amdcpu/0/temperature/4"),
+                    sensor("Package", "63,5 °C", "Temperature", "/amdcpu/0/temperature/5"),
+                ]),
+            ],
+        )])
+    }
+
+    #[test]
+    fn the_cpu_firmwares_limiters_are_read_with_their_limits() {
+        use crate::cpulimit::{reasons_of, Pair};
+        let s = parse(&zen5_with_limits("87,6 W", "61,0 A")).expect("LHM's tree");
+        let l = s.cpu_limits.expect("a table that names the limits");
+        assert_eq!(l.ppt, Pair::of(Some(87.6), Some(88.0)));
+        assert_eq!(l.tdc, Pair::of(Some(61.0), Some(75.0)));
+        assert_eq!(l.edc, Pair::of(Some(90.0), Some(150.0)));
+        assert_eq!(l.thm, Pair::of(Some(63.5), Some(95.0)), "the table's own package temperature");
+        assert_eq!((l.source, l.origin), ("smu", "lhm"));
+        assert_eq!(reasons_of(&l), ["power"]);
+        assert_eq!(s.cpu_temp_c, Some(64.0), "the limit is no temperature of the CPU");
+        assert_eq!(s.cpu_power_w, Some(87.9), "the package sensor, not the PPT reading");
+        let l = parse(&zen5_with_limits("60,0 W", "74,5 A")).unwrap().cpu_limits.unwrap();
+        assert_eq!(reasons_of(&l), ["current"]);
+    }
+
+    #[test]
+    #[ignore = "parses a data.json saved from a running LHM (PT_LHM_JSON=path): run with --ignored --nocapture"]
+    fn live_saved_tree() {
+        let path = std::env::var("PT_LHM_JSON").expect("PT_LHM_JSON");
+        let s = parse(&std::fs::read_to_string(path).unwrap()).expect("LHM's tree");
+        println!("{s:#?}");
+    }
+
+    #[test]
+    fn values_without_limits_are_no_limiters() {
+        // LHM 0.9.6 on a Zen 4 (table 0x00540004): "CPU PPT", "TDC", "EDC" values, no limits
+        let json = tree(vec![hardware(
+            "AMD Ryzen 7 7700X",
+            "cpu.png",
+            "/amdcpu/0",
+            vec![
+                group("Powers", "power.png", vec![sensor("Package", "120,0 W", "Power", "/amdcpu/0/power/0"), sensor("CPU PPT", "119,0 W", "Power", "/amdcpu/0/power/7")]),
+                group("Currents", "power.png", vec![sensor("TDC", "80,0 A", "Current", "/amdcpu/0/current/0"), sensor("EDC", "120,0 A", "Current", "/amdcpu/0/current/1")]),
+                group("Temperatures", "temperature.png", vec![sensor("Core (Tctl/Tdie)", "80,0 °C", "Temperature", "/amdcpu/0/temperature/2")]),
+            ],
+        )]);
+        let s = parse(&json).unwrap();
+        assert_eq!(s.cpu_limits, None);
+        assert_eq!(s.cpu_power_w, Some(120.0));
+        // what LHM 0.9.6 showed on the dev PC's 9600X under load (Dec 18 2026): no table readings at all
+        let here = tree(vec![hardware(
+            "AMD Ryzen 5 9600X",
+            "cpu.png",
+            "/amdcpu/0",
+            vec![
+                group("Powers", "power.png", vec![
+                    sensor("Package", "87,9 W", "Power", "/amdcpu/0/power/0"),
+                    sensor("Core #1 (SMU)", "7,7 W", "Power", "/amdcpu/0/power/1"),
+                ]),
+                group("Temperatures", "temperature.png", vec![
+                    sensor("Core (Tctl/Tdie)", "63,8 °C", "Temperature", "/amdcpu/0/temperature/2"),
+                    sensor("CCD1 (Tdie)", "60,4 °C", "Temperature", "/amdcpu/0/temperature/3"),
+                ]),
+            ],
+        )]);
+        let s = parse(&here).unwrap();
+        assert_eq!((s.cpu_limits, s.cpu_power_w, s.cpu_temp_c), (None, Some(87.9), Some(63.8)));
+        assert_eq!(parse(&desktop()).unwrap().cpu_limits, None);
+    }
+
+    #[test]
+    fn a_current_reading_is_understood_by_its_unit_too() {
+        assert_eq!(parse_display("61,0 A"), Some((61.0, Unit::Amp)));
+        // older versions: texts only, no Type or SensorId
+        let json = tree(vec![hardware(
+            "AMD Ryzen 5 9600X",
+            "cpu.png",
+            "/amdcpu/0",
+            vec![group("Currents", "power.png", vec![old_sensor("TDC", "75,0 A"), old_sensor("TDC Limit", "75,0 A")])],
+        )]);
+        let l = parse(&json).unwrap().cpu_limits.unwrap();
+        assert_eq!(l.tdc.map(|p| p.pct), Some(100.0));
     }
 
     #[test]
@@ -1950,8 +2102,12 @@ mod tests {
         let mut sensors = parse(&desktop()).expect("LHM's tree");
         sensors.gpus[0].luid = Some("luid_0x00000000_0x00012ab2".into());
         let board = sensors.board.clone();
-        let json = serde_json::to_value(Report { status: Status::Ok, install: Install::Service, board, sensors }).expect("serializable");
-        assert_eq!(json, serde_json::json!({ "status": "ok", "install": "service", "board": "MSI MAG B550 TOMAHAWK" }), "the readings are in the tiles' own values");
+        let json = serde_json::to_value(Report { status: Status::Ok, install: Install::Service, board, smu: "missing", sensors, ..Report::default() }).expect("serializable");
+        assert_eq!(
+            json,
+            serde_json::json!({ "status": "ok", "install": "service", "board": "MSI MAG B550 TOMAHAWK", "smu": "missing" }),
+            "the readings are in the tiles' own values"
+        );
         for (status, text) in [(Status::Off, "off"), (Status::Waiting, "waiting"), (Status::Unavailable, "unavailable"), (Status::Denied, "denied")] {
             assert_eq!(serde_json::to_value(Report { status, ..Report::default() }).expect("serializable")["status"], text);
         }

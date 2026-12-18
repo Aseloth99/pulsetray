@@ -5,6 +5,8 @@
 //!   core clock. Works for any driver that implements it; integrated GPUs often leave fields at 0.
 //! * NVIDIA's NVML (nvml.dll ships with the driver): adds power draw / power limit, why the card holds its clock
 //!   back (`limit_reasons`) and fills gaps.
+//! * Why an AMD card holds its clock back: AMD's ADL (adl.rs); an Intel one: Level Zero Sysman (levelzero.rs). Both
+//!   only where the driver reports it; nothing is ever worked out from temperatures or power.
 //!
 //! Every value is optional; a field that a driver doesn't report simply stays None and the UI hides it.
 
@@ -33,10 +35,13 @@ pub struct GpuSensors {
     pub fan_pct: Option<u32>,
     pub power_w: Option<f32>,
     pub power_limit_w: Option<f32>,
-    /// Why the card runs below its full clock right now (NVML's clock event reasons, see `nvml_limit_reasons`):
-    /// "power", "thermal", "hwThermal", "hwSlowdown", "powerBrake"; empty = nothing limits it. `None` = not known
-    /// (not an NVIDIA card, or a driver too old to say).
+    /// Why the card runs below its full clock right now, as its driver reports it (NVIDIA: `nvml_limit_reasons`,
+    /// AMD: adl.rs, Intel: levelzero.rs): "power", "current", "thermal", "voltage", "hwThermal", "hwSlowdown",
+    /// "powerBrake", "dependency"; empty = nothing limits it. `None` = not known (a driver that doesn't say).
     pub limit_reasons: Option<Vec<&'static str>>,
+    /// "driver" with `limit_reasons`, None without; "off" (Intel) when Level Zero is switched off on this PC after
+    /// it crashed PulseTray once (levelzero.rs).
+    pub limit_source: Option<&'static str>,
 }
 
 /// NVML's clock event ("throttle") reason bits that are a limit worth showing, and their names. The others are not:
@@ -353,10 +358,37 @@ fn query_nvml(n: &Nvml, gpu_name: &str, dxgi_nvidia: &[String]) -> Result<Option
     }
 }
 
-/// Merge what WDDM and (for NVIDIA) NVML know about one adapter.
+/// Which driver interface tells why a card of this name holds its clock back.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Vendor {
+    Nvidia,
+    Amd,
+    Intel,
+    Other,
+}
+
+pub fn vendor_of(name: &str) -> Vendor {
+    let n = name.to_lowercase();
+    if n.contains("nvidia") {
+        Vendor::Nvidia
+    } else if n.contains("radeon") || n.starts_with("amd") || n.contains(" amd ") {
+        Vendor::Amd
+    } else if n.contains("intel") {
+        Vendor::Intel
+    } else {
+        Vendor::Other
+    }
+}
+
+/// Merge what WDDM and (for NVIDIA) NVML know about one adapter; AMD's and Intel's limit reasons from their drivers.
 pub fn read(luid: &str, name: &str, dxgi_nvidia: &[String]) -> GpuSensors {
     let mut s = from_wddm(luid);
-    if name.to_lowercase().contains("nvidia") {
+    match vendor_of(name) {
+        Vendor::Amd => s.limit_reasons = pci_address(luid).and_then(crate::adl::limit_reasons),
+        Vendor::Intel => s.limit_reasons = pci_address(luid).and_then(crate::levelzero::limit_reasons),
+        _ => {}
+    }
+    if vendor_of(name) == Vendor::Nvidia {
         if let Some(n) = from_nvml(name, dxgi_nvidia) {
             // NVML is authoritative for NVIDIA; keep WDDM values only where NVML had none.
             s = GpuSensors {
@@ -368,8 +400,14 @@ pub fn read(luid: &str, name: &str, dxgi_nvidia: &[String]) -> GpuSensors {
                 power_w: n.power_w,
                 power_limit_w: n.power_limit_w,
                 limit_reasons: n.limit_reasons,
+                limit_source: None,
             };
         }
+    }
+    s.limit_source = s.limit_reasons.as_ref().map(|_| "driver");
+    // Level Zero switched off on this PC after it crashed PulseTray once (levelzero.rs): said, not left blank
+    if vendor_of(name) == Vendor::Intel && s.limit_reasons.is_none() && crate::levelzero::switched_off() {
+        s.limit_source = Some("off");
     }
     s
 }
@@ -380,6 +418,18 @@ mod tests {
 
     fn v(names: &[&str]) -> Vec<String> {
         names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_vendor_picks_the_driver_interface() {
+        assert_eq!(vendor_of("NVIDIA GeForce RTX 4070"), Vendor::Nvidia);
+        assert_eq!(vendor_of("AMD Radeon(TM) Graphics"), Vendor::Amd);
+        assert_eq!(vendor_of("AMD Radeon RX 7900 XTX"), Vendor::Amd);
+        assert_eq!(vendor_of("Radeon RX 580 Series"), Vendor::Amd);
+        assert_eq!(vendor_of("Intel(R) Arc(TM) A770 Graphics"), Vendor::Intel);
+        assert_eq!(vendor_of("Intel(R) UHD Graphics 770"), Vendor::Intel);
+        assert_eq!(vendor_of("Microsoft Basic Render Driver"), Vendor::Other);
+        assert_eq!(vendor_of("Parsec Virtual Display Adapter"), Vendor::Other);
     }
 
     #[test]

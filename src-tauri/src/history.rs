@@ -376,6 +376,69 @@ impl History {
     }
 }
 
+/// PulseTray's own cost: the sampler and the chart history as the app's loop runs them (no window). Run with
+/// `cargo test --release --lib -- --ignored --nocapture self_cost` before and after a change.
+#[cfg(all(test, windows))]
+mod self_cost {
+    use crate::metrics::{Features, Sampler};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+    fn cpu_secs() -> f64 {
+        let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u).expect("times") };
+        let t = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 1e7;
+        t(k) + t(u)
+    }
+
+    fn private_mb() -> f64 {
+        let mut pmc = PROCESS_MEMORY_COUNTERS_EX { cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc as *mut _ as *mut _, pmc.cb).expect("memory") };
+        pmc.PrivateUsage as f64 / 1048576.0
+    }
+
+    /// `ticks` loop rounds `every` apart, then CPU % of one core and private memory. `log`: the CSV log writes a row
+    /// every tick (into a temporary folder), with what it reads in the background.
+    fn run(visible: bool, ticks: u32, every: Duration, log: bool) -> (f64, f64) {
+        let mut sampler = Sampler::new(None);
+        let mut history = super::History::default();
+        let dir = std::env::temp_dir().join(format!("pt_selfcost_{}", std::process::id()));
+        let mut csv = crate::csvlog::Logger::new(Some(dir.clone()));
+        let cfg = crate::csvlog::Config { on: log, every: 2 };
+        let f = Features { processes: visible, gpu: true, npu: false, battery: true, wifi: visible, ping: false, alerts: false, log };
+        let _ = sampler.sample(visible, f);
+        std::thread::sleep(every);
+        let (wall, cpu) = (Instant::now(), cpu_secs());
+        for _ in 0..ticks {
+            let tick = Instant::now();
+            let m = sampler.sample(visible, f);
+            if log {
+                let (date, time) = crate::csvlog::local_now();
+                csv.tick(cfg, &m, "en", &date, &time, Instant::now());
+            }
+            history.push(&m);
+            std::thread::sleep(every.saturating_sub(tick.elapsed()));
+        }
+        let out = ((cpu_secs() - cpu) / wall.elapsed().as_secs_f64() * 100.0, private_mb());
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    #[test]
+    #[ignore = "measures PulseTray's own sampling cost for 60 s: run with --release --ignored --nocapture"]
+    fn self_cost() {
+        let (hidden_cpu, _) = run(false, 15, Duration::from_secs(2), false);
+        let (shown_cpu, mem) = run(true, 30, Duration::from_secs(1), false);
+        println!("tray (2 s ticks): {hidden_cpu:.2} % CPU; popup open (1 s ticks, processes): {shown_cpu:.2} % CPU; private {mem:.1} MB");
+        if std::env::var_os("PT_SELF_COST_LOG").is_some() {
+            let (logged_cpu, mem) = run(false, 15, Duration::from_secs(2), true);
+            println!("tray with the CSV log on (a row every 2 s): {logged_cpu:.2} % CPU; private {mem:.1} MB");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

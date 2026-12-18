@@ -67,6 +67,27 @@ test("the status line says what sensor support is doing and offers the one butto
   }
   // an older backend without `install`
   assert.deepEqual(line({ status: "ok" }), ["lhmReadingOther", null, false]);
+  // a Ryzen 9000 whose set-up predates the SMU helper: the update, only for PulseTray's own and while it runs
+  assert.deepEqual(line({ ...report("ok", "service"), smu: "missing" }), ["lhmUpdateLimits", "update", false]);
+  for (const smu of ["ok", "na", "stale", "unknown", "", undefined]) {
+    assert.deepEqual(line({ ...report("ok", "service"), smu }), ["lhmRunning", null, false], String(smu));
+  }
+  assert.deepEqual(line({ ...report("ok", "none"), smu: "missing" }), ["lhmReadingOther", null, false], "somebody else's LHM: never set up");
+  assert.deepEqual(line({ ...report("unavailable", "service"), smu: "missing" }), ["lhmNotAnswering", "repair", true], "repair first");
+  // a helper that reads nothing: why, with the update until this PulseTray version tried it
+  for (const [why, key] of [["module", "lhmSmuModule"], ["pawnio", "lhmSmuPawnio"], ["refused", "lhmSmuRefused"], ["cpu", "lhmSmuCpu"], ["start", "lhmSmuStart"], ["newer", "lhmSmuStart"]]) {
+    assert.deepEqual(line({ ...report("ok", "service"), smu: "failed", smuWhy: why }), [key, "update", false], why);
+    assert.deepEqual(line({ ...report("ok", "service"), smu: "failed", smuWhy: why, smuTried: true }), [key, null, false], `${why}: tried`);
+    assert.ok(key in dict.en && key in dict.tr, key);
+  }
+  assert.deepEqual(line({ ...report("ok", "none"), smu: "failed", smuWhy: "refused" }), ["lhmReadingOther", null, false]);
+  // the update is the same set-up again (sensors_install), with its own question
+  const page = read("src/routes/+page.svelte");
+  assert.match(page, /update: "lhmUpdateTitle"/);
+  assert.match(page, /update: "lhmUpdateText"/);
+  assert.match(page, /\{@const act = \{ install: "lhmInstallBtn", migrate: "lhmMigrate", repair: "lhmRepair", update: "lhmUpdate" \} as const\}/);
+  assert.match(page, /await invoke\("sensors_install", \{ port: settings\.lhmPort \}\);/, "every question but removal sets it up");
+  assert.match(read("src-tauri/src/lhm.rs"), /pub smu: &'static str,/);
   for (const st of ["lhmWaiting", "lhmRunning", "lhmReadingOther", "lhmNotAnswering", "lhmNotFound", "lhmDenied", "lhmDeniedOther", "lhmLegacy"]) {
     assert.ok(dict.en[st] && dict.tr[st], st);
   }
@@ -293,7 +314,8 @@ test("a reading says which tool it comes from", () => {
 const KEYS = [
   "srcLhm", "lhm", "lhmHint", "lhmPort", "lhmInstallBtn", "lhmOfferText", "lhmOfferHide", "lhmMigrateOfferText",
   "lhmInstallTitle", "lhmInstallText", "lhmInstallNote", "lhmInstallYes", "lhmMigrate", "lhmMigrateTitle", "lhmMigrateText",
-  "lhmRepair", "lhmRepairTitle", "lhmRepairText", "lhmCancel", "lhmInstalling", "lhmCancelled", "lhmWaiting",
+  "lhmRepair", "lhmRepairTitle", "lhmRepairText", "lhmUpdate", "lhmUpdateTitle", "lhmUpdateText", "lhmUpdateLimits", "lhmSmuModule", "lhmSmuPawnio", "lhmSmuRefused", "lhmSmuCpu", "lhmSmuStart",
+  "lhmCancel", "lhmInstalling", "lhmCancelled", "lhmWaiting",
   "lhmRunning", "lhmReadingOther", "lhmLegacy", "lhmDenied", "lhmDeniedOther", "lhmNotAnswering", "lhmNotFound",
   "lhmRemoveTitle", "lhmRemoveText", "lhmRemoveYes", "lhmKeep", "lhmRemoving", "lhmRemoved",
   "lhmErrNetwork", "lhmErrChecksum", "lhmErrExists", "lhmErrDeclined", "lhmErrDriver", "lhmErrUnsupported", "lhmErrFailed",

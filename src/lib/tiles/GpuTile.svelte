@@ -16,7 +16,7 @@
   import { offerKind } from "../sensors";
   import SensorOffer from "../SensorOffer.svelte";
   import { inBadge } from "../tiledetail";
-  import { GPU_REASONS, limitTip, limitTone, reasonLabels } from "../limits";
+  import { gpuLine, gpuLineText, gpuLineTip, limitTone } from "../limits";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
   const GIB = 1024 ** 3;
@@ -70,8 +70,9 @@
   /** A card only offers the charts it has a reading for (an iGPU without a power sensor has no power chart). */
   const canDraw = (g: Gpu) => (id: string) =>
     id === "power" ? g.sensors.powerW != null : id === "temp" ? g.sensors.tempC != null : id === "vram" ? g.vramTotal > 0 : true;
-  /** Why this card runs below full clock (NVIDIA; limits.ts, kept a moment after it ends so the line doesn't flicker). */
-  const limitOf = (g: Gpu) => store.limits.gpus[g.luid]?.value ?? null;
+  /** Why this card runs below full clock, as its driver reports it (limits.ts, kept a moment after it ends so the line
+   *  doesn't flicker); "None" while the driver says nothing limits it, no line where the driver doesn't say. */
+  const limitOf = (g: Gpu) => gpuLine(store.limits.gpus[g.luid]?.value ?? null, g.sensors.limitReasons);
   const chartDefs = (g: Gpu): Record<string, ChartDef> => {
     const def = (id: string, fmt: (v: number) => string, label: string, max?: number): ChartDef => ({
       series: `gpu.${g.luid}.${id}`,
@@ -135,12 +136,7 @@
             {/if}
           {/if}
           {#if lim && show("limit")}
-            <Kv
-              label={tr("limitShort")}
-              value={reasonLabels(lim, GPU_REASONS, tr)}
-              title={limitTip(tr("gpuLimitHead"), lim, GPU_REASONS, tr, "limGpuSource")}
-              tone={limitTone(lim)}
-            />
+            <Kv label={tr("limitShort")} value={gpuLineText(lim, tr)} title={gpuLineTip(lim, gpu.name, tr)} tone={limitTone(lim)} />
           {/if}
         </div>
       </div>

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 const PROGRAM: &str = "PulseTray.exe";
 
 /// Everything a tile can show.
-const ALL: Features = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: false, alerts: false };
+const ALL: Features = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: false, alerts: false, log: false };
 
 /// How long a snapshot waits for the drive models and the Windows version (WMI, read alongside the measuring).
 const HARDWARE_WAIT: Duration = Duration::from_secs(2);
@@ -57,8 +57,8 @@ changed.",
                     format!("{PROGRAM} --cli snapshot"),
                     format!("{PROGRAM} --cli snapshot --interval 1 --top 10 --result C:\\Temp\\pc.json"),
                 ],
-                result: "Fields: time, interval_s, cpu (with limit {percent, flags, reasons}), memory, gpus (with \
-limit_reasons), npus, disks {read_bytes_per_s, write_bytes_per_s, active_percent, volumes, drives (with \
+                result: "Fields: time, interval_s, cpu (with limit {percent, flags, reasons}, limit_reasons, \
+limit_source, limiters), memory, gpus (with limit_reasons, limit_source), npus, disks {read_bytes_per_s, write_bytes_per_s, active_percent, volumes, drives (with \
 temperature_c, thermal_throttle)}, network {down_bytes_per_s, up_bytes_per_s, adapter, wifi (with \
 location_permission_needed)}, battery, system, top_processes {cpu, ram, disk, gpu, npu}. Unknown values are null.",
                 ..Command::new(
@@ -125,8 +125,21 @@ CPU may use (100 = not limited), flags the raw Performance Limit Flags, reasons 
 thermal, power (held within the hardware's power limits), dependency (tied to another device's voltage or clock), \
 other (a bit without a known meaning), policy (no flag: the power plan's maximum processor state or battery saver). \
 Microsoft does not document the flag bits for this counter; the names follow its processor power management's limit \
-reasons. gpus[].limit_reasons (NVIDIA cards, from the driver; null elsewhere) lists why the card runs below full \
-clock: power (at its power limit), thermal, hwThermal, hwSlowdown, powerBrake; [] = nothing limits it.",
+reasons. cpu.limit_reasons says why the CPU runs below full speed, only from a measured source, never estimated; \
+limit_source names it: smu (an AMD Ryzen's own limiters from its firmware's PM table, as a running HWiNFO reads them; \
+limiters has each one's value, limit and percent: ppt in W, tdc and edc in A, temperature in degrees C), msr (the \
+CPU's throttle status bits, from a running HWiNFO), os (only Windows' counters, and they show a limit). Reasons: \
+power (PPT at 97 % of its limit or more, or a power limit status bit), current (TDC or EDC at 97 % or more), thermal \
+(within 1 degree C of the thermal limit, or a thermal status bit), os (cpu.limit shows a limit). [] = the source \
+shows no limit reached; null (with limit_source null) = nothing measures it here: Ryzen CPUs keep themselves at their \
+power limit without telling Windows (cpu.limit reads 100 there), and the limiters need HWiNFO (or, in the app, \
+Sensor Support: its SMU helper on a Ryzen 9000, which the command line does not read). gpus[].limit_reasons lists why a \
+card runs below full clock, as its driver reports it (limit_source driver): NVIDIA (NVML), AMD (ADL's throttler \
+status, where the driver reports it) and Intel (Level Zero Sysman); power, current, thermal, voltage, hwThermal, \
+hwSlowdown, powerBrake, dependency; [] = nothing limits it; null = the driver doesn't say. An Intel card's \
+limit_source off (limit_reasons null): Level Zero is switched off on this PC because its first call once never came \
+back (PulseTray crashed in it); the file levelzero.off in PulseTray's data folder (%APPDATA%\\com.pulsetray.app) \
+says so, and deleting it lets PulseTray try again.",
             "A drive's thermal_throttle (NVMe) says whether it slowed itself down because of heat since PulseTray's \
 previous health read: heavy, light or none. It needs two reads to compare: drive health is read at most every 30 s \
 and two reads more than 75 s apart are not compared, so a snapshot, the first 30 s of a watch and a watch slower \
@@ -424,6 +437,32 @@ fn cpu_json(m: &Metrics) -> Value {
         "limit": m.cpu_limit.as_ref().map_or(Value::Null, |l| {
             json!({ "percent": r1(l.pct as f64), "flags": l.flags, "reasons": l.reasons })
         }),
+        "limit_reasons": m.cpu_limit_reasons,
+        "limit_source": m.cpu_limit_source,
+        "limiters": m.cpu_limiters.as_ref().map_or(Value::Null, limiters_json),
+    })
+}
+
+/// The CPU's measured limiters: value, limit and share of each (a tool may give only the share).
+fn limiters_json(l: &crate::cpulimit::Limiters) -> Value {
+    let pair = |p: Option<crate::cpulimit::Pair>, unit: &str| {
+        p.map_or(Value::Null, |p| {
+            let mut m = serde_json::Map::new();
+            m.insert(format!("value_{unit}"), opt1(p.value));
+            m.insert(format!("limit_{unit}"), opt1(p.limit));
+            m.insert("percent".into(), r1(p.pct as f64));
+            Value::Object(m)
+        })
+    };
+    json!({
+        "ppt": pair(l.ppt, "w"),
+        "tdc": pair(l.tdc, "a"),
+        "edc": pair(l.edc, "a"),
+        "temperature": pair(l.thm, "c"),
+        "power_limit_status": l.power_flag,
+        "thermal_status": l.thermal_flag,
+        "current_limit_status": l.current_flag,
+        "tool": l.origin,
     })
 }
 
@@ -459,6 +498,7 @@ fn gpu_json(g: &crate::metrics::GpuNow) -> Value {
         "power_w": opt1(s.power_w),
         "power_limit_w": opt1(s.power_limit_w),
         "limit_reasons": s.limit_reasons,
+        "limit_source": s.limit_source,
     })
 }
 
@@ -777,8 +817,19 @@ mod tests {
             .map(str::trim)
             .find(|l| !l.is_empty() && !l.starts_with("//"))
             .expect("a first statement");
-        assert_eq!(first, "if let Some(code) = cli::from_env() {", "the --cli branch must open run()");
-        let cli_at = body.find("cli::from_env()").unwrap();
+        // Sensor Support's SMU helper (smuhelper.rs) comes first: a SYSTEM process that must not touch the command
+        // line's or the app's things either; then the --cli branch.
+        assert_eq!(first, "if let Some(code) = smuhelper::from_env() {", "the helper's branch must open run()");
+        let helper_at = body.find("smuhelper::from_env()").unwrap();
+        assert!(body[helper_at..].lines().nth(1).unwrap().trim() == "std::process::exit(code);");
+        let second = body[helper_at..]
+            .lines()
+            .skip(3)
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with("//"))
+            .expect("a second statement");
+        assert_eq!(second, "if let Some(code) = cli::from_env() {", "then the --cli branch");
+        let cli_at = body.find(" cli::from_env()").unwrap();
         for later in [
             "tektik::handle()",
             "wait_for_previous_instance()",
@@ -944,10 +995,36 @@ mod tests {
         assert_eq!(cpu_json(&m)["limit"], json!({ "percent": 100.0, "flags": 0, "reasons": [] }), "known, not limited");
         m.cpu_limit = Some(CpuLimit { pct: 84.96, flags: 1, reasons: vec!["thermal"] });
         assert_eq!(cpu_json(&m)["limit"], json!({ "percent": 85.0, "flags": 1, "reasons": ["thermal"] }));
+        // the measured reasons (cpulimit.rs): null = nothing measures it, [] = measured and nothing reached
+        let cpu = cpu_json(&m);
+        assert_eq!((&cpu["limit_reasons"], &cpu["limit_source"], &cpu["limiters"]), (&Value::Null, &Value::Null, &Value::Null));
+        use crate::cpulimit::{Limiters, Pair};
+        let smu = Limiters {
+            ppt: Pair::of(Some(87.6), Some(88.0)),
+            tdc: Pair::of(Some(61.0), Some(75.0)),
+            edc: Pair::share(Some(60.0), None),
+            source: "smu",
+            origin: "hwinfo",
+            ..Limiters::default()
+        };
+        (m.cpu_limit_reasons, m.cpu_limit_source, m.cpu_limiters) = (Some(vec!["power"]), Some("smu"), Some(smu));
+        let cpu = cpu_json(&m);
+        assert_eq!((&cpu["limit_reasons"], &cpu["limit_source"]), (&json!(["power"]), &json!("smu")));
+        let l = &cpu["limiters"];
+        assert_eq!(l["ppt"], json!({ "value_w": 87.6, "limit_w": 88.0, "percent": 99.5 }));
+        assert_eq!(l["tdc"], json!({ "value_a": 61.0, "limit_a": 75.0, "percent": 81.3 }));
+        assert_eq!(l["edc"], json!({ "value_a": null, "limit_a": null, "percent": 60.0 }), "a share alone");
+        assert_eq!(l["temperature"], Value::Null);
+        assert_eq!((&l["thermal_status"], &l["tool"]), (&json!(false), &json!("hwinfo")));
+        (m.cpu_limit_reasons, m.cpu_limit_source, m.cpu_limiters) = (Some(vec!["os"]), Some("os"), None);
+        let cpu = cpu_json(&m);
+        assert_eq!((&cpu["limit_reasons"], &cpu["limit_source"], &cpu["limiters"]), (&json!(["os"]), &json!("os"), &Value::Null));
         m.gpus[0].sensors.limit_reasons = Some(vec![]);
-        assert_eq!(gpu_json(&m.gpus[0])["limit_reasons"], json!([]), "an NVIDIA card that nothing limits");
-        m.gpus[0].sensors.limit_reasons = Some(vec!["power", "thermal"]);
-        assert_eq!(gpu_json(&m.gpus[0])["limit_reasons"], json!(["power", "thermal"]));
+        m.gpus[0].sensors.limit_source = Some("driver");
+        assert_eq!(gpu_json(&m.gpus[0])["limit_reasons"], json!([]), "a card whose driver says nothing limits it");
+        assert_eq!(gpu_json(&m.gpus[0])["limit_source"], "driver");
+        m.gpus[0].sensors.limit_reasons = Some(vec!["power", "current"]);
+        assert_eq!(gpu_json(&m.gpus[0])["limit_reasons"], json!(["power", "current"]));
         m.disk_health[0].throttle = Some("light");
         if let Some(n) = m.disk_health[0].nvme.as_mut() {
             (n.warn_temp_minutes, n.crit_temp_minutes, n.tmt1_count, n.tmt2_count) = (Some(12), Some(1), Some(7), None);
@@ -1087,8 +1164,12 @@ mod tests {
         assert_eq!(code, 0, "{raw:?}");
         let r = &lines[0];
         println!("cpu.limit = {}", r["cpu"]["limit"]);
+        println!(
+            "cpu.limit_reasons = {} ({})  limiters = {}  power_w = {}",
+            r["cpu"]["limit_reasons"], r["cpu"]["limit_source"], r["cpu"]["limiters"], r["cpu"]["power_w"]
+        );
         for g in r["gpus"].as_array().unwrap() {
-            println!("gpu {} limit_reasons = {}", g["name"], g["limit_reasons"]);
+            println!("gpu {} limit_reasons = {} ({})", g["name"], g["limit_reasons"], g["limit_source"]);
         }
         for d in r["disks"]["drives"].as_array().unwrap() {
             println!("drive {} thermal_throttle = {} nvme = {}", d["index"], d["thermal_throttle"], d["nvme"]);

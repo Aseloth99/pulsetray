@@ -84,7 +84,7 @@ test("without an NPU the tile is neither shown nor listed in Settings", () => {
   assert.match(page, /disabled=\{tile\.id === listed\[0\]\}/);
   // it is measured only while it is on screen (it shares the GPU counters)
   assert.match(page, /npu: on\("npu"\),/);
-  assert.match(read("src-tauri/src/lib.rs"), /Features \{ processes, gpu, npu, battery, wifi, ping, alerts: false \}/);
+  assert.match(read("src-tauri/src/lib.rs"), /Features \{ processes, gpu, npu, battery, wifi, ping, alerts: false, log: false \}/);
   // the tile renders nothing without one (the Customize preview too)
   const tile = read("src/lib/tiles/NpuTile.svelte");
   assert.match(tile, /\{#if npu\}/);

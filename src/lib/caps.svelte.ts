@@ -65,8 +65,8 @@ class Caps {
     };
     live("cpu.temp", m.cpuTempC != null, "capCpuTemp");
     live("cpu.power", m.cpuPowerW != null, "capCpuPower");
-    // Windows' processor performance limit counters (pdh.rs `cpu_limit`)
-    once("cpu.limit", m.cpuLimit != null, "capNotReported");
+    // Windows' processor performance limit counters (pdh.rs `cpu_limit`) or PulseTray's estimate (cpulimit.rs)
+    once("cpu.limit", m.cpuLimit != null || m.cpuLimitReasons != null, "capNotReported");
     live("memory.swap", m.swapTotal > 0, "capNoPagefile");
     // The per-disk counters: tabs and the per-disk list need them (the totals come from elsewhere).
     live("disk.perDisk", (m.physDisks?.length ?? 0) > 0, "capNotReported");

@@ -34,7 +34,13 @@
 //! process (by its exact path), and PulseTray deletes its own old folder afterwards. An LHM anywhere else, or one
 //! in that folder that PulseTray did not set up, is never touched: it is read when it answers, that is all.
 //!
-//! **Switching the feature off** offers to remove it all again: the task, the folder, and the PawnIO driver when
+//! **The CPU's own limiters.** On a Ryzen whose PM table PulseTray knows (smu.rs `known_cpu`), the same step also
+//! puts a copy of PulseTray next to LHM (`PulseTraySensors.exe`, checked against the SHA-256 of the running exe after
+//! it was copied there) with PawnIO's signed RyzenSMU module, taken out of the checked LHM package, and a second
+//! task that starts it as SYSTEM at boot (`helper_task_xml`; smuhelper.rs says what it does). It is optional: when
+//! any part of it fails, LHM is set up as before and the helper's task is removed.
+//!
+//! **Switching the feature off** offers to remove it all again: the tasks, the folder, and the PawnIO driver when
 //! this set-up installed it.
 
 use crate::lhm::{self, Install};
@@ -59,6 +65,8 @@ const CONFIG: &str = "LibreHardwareMonitor.config";
 /// itself, see `SCRIPT`).
 pub const SERVICE_FOLDER: &str = "PulseTray Sensors";
 pub const TASK_NAME: &str = "PulseTray Sensors";
+/// The SMU helper's task (smuhelper.rs).
+pub const HELPER_TASK: &str = "PulseTray Sensors SMU";
 /// PulseTray's own record (in its data folder): the secret (encrypted) and how far LHM's password moved on.
 const STATE_FILE: &str = "sensors.json";
 /// The keys PulseTray's settings file for the old, visible set-up started with, in this order (LHM keeps the order
@@ -266,6 +274,8 @@ pub fn legacy_present(dir: &Path) -> bool {
 // ---------------------------------------------------------------- PulseTray's own record
 
 static DATA_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+/// This PulseTray version already set the SMU helper up (`State::smu`): it is not offered again (smu.rs `judge`).
+static SMU_TRIED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -281,6 +291,8 @@ pub struct State {
     pub port: u16,
     pub secret: String,
     pub step: u32,
+    /// The PulseTray version that last set Sensor Support up with the SMU helper (an attempt, whatever came of it).
+    pub smu: Option<String>,
 }
 
 /// The file as it is stored: the secret only encrypted.
@@ -292,12 +304,14 @@ struct Stored {
     /// DPAPI (this user), base64.
     secret: String,
     step: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    smu: Option<String>,
 }
 
 pub fn encode_state(s: &State, protect: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Option<String> {
     use base64::Engine;
     let blob = protect(s.secret.as_bytes())?;
-    let stored = Stored { v: 1, mode: s.mode, port: s.port, secret: base64::engine::general_purpose::STANDARD.encode(blob), step: s.step };
+    let stored = Stored { v: 1, mode: s.mode, port: s.port, secret: base64::engine::general_purpose::STANDARD.encode(blob), step: s.step, smu: s.smu.clone() };
     serde_json::to_string_pretty(&stored).ok()
 }
 
@@ -306,7 +320,7 @@ pub fn decode_state(text: &str, unprotect: impl Fn(&[u8]) -> Option<Vec<u8>>) ->
     let stored: Stored = serde_json::from_str(text).ok()?;
     let blob = base64::engine::general_purpose::STANDARD.decode(stored.secret).ok()?;
     let secret = String::from_utf8(unprotect(&blob)?).ok()?;
-    valid_secret(&secret).then_some(State { mode: stored.mode, port: stored.port, secret, step: stored.step })
+    valid_secret(&secret).then_some(State { mode: stored.mode, port: stored.port, secret, step: stored.step, smu: stored.smu })
 }
 
 /// 64 lower-case hex digits (32 random bytes): the only thing ever written as LHM's password.
@@ -413,16 +427,23 @@ pub fn remember_step(step: u32) {
     }
 }
 
-/// The password of PulseTray's own LHM, if it has one.
-pub fn load_auth() -> Option<lhm::Auth> {
-    load_state().map(|s| lhm::Auth { secret: s.secret, step: s.step })
-}
-
 /// At start-up: where PulseTray keeps its record, and the sensor thread's hooks and password.
 pub fn init(data_dir: Option<PathBuf>) {
     let _ = DATA_DIR.set(data_dir);
     lhm::set_hooks(installed, remember_step);
-    lhm::set_auth(load_auth());
+    let state = load_state();
+    SMU_TRIED.store(state.as_ref().is_some_and(|s| tried_now(s.smu.as_deref())), Ordering::Relaxed);
+    lhm::set_auth(state.map(|s| lhm::Auth { secret: s.secret, step: s.step }));
+}
+
+/// Did this very PulseTray version set the SMU helper up?
+pub fn tried_now(recorded: Option<&str>) -> bool {
+    recorded == Some(env!("CARGO_PKG_VERSION"))
+}
+
+/// This PulseTray version already set the SMU helper up (whether it then started or not).
+pub fn smu_tried() -> bool {
+    SMU_TRIED.load(Ordering::Relaxed)
 }
 
 // ---------------------------------------------------------------- what this PC has
@@ -576,13 +597,28 @@ pub fn service_config_xml(port: u16, secret: &str) -> String {
 /// on battery too, one instance, restarted if it fails to start. `@DIR@` is filled in by the script with the
 /// folder it installed to.
 pub fn task_xml() -> String {
+    task_xml_for(TASK_NAME, "Starts LibreHardwareMonitor without a window for PulseTray's sensor support.", EXE, "")
+}
+
+/// The SMU helper's task: the same settings, its own exe with its one argument.
+pub fn helper_task_xml() -> String {
+    task_xml_for(
+        HELPER_TASK,
+        "Reads the CPU's power management table for PulseTray's sensor support (no window, read only).",
+        crate::smuhelper::EXE_NAME,
+        crate::smuhelper::FLAG,
+    )
+}
+
+fn task_xml_for(uri: &str, description: &str, exe: &str, arguments: &str) -> String {
+    let arguments = if arguments.is_empty() { String::new() } else { format!("\n      <Arguments>{arguments}</Arguments>") };
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Author>PulseTray</Author>
-    <Description>Starts LibreHardwareMonitor without a window for PulseTray's sensor support.</Description>
-    <URI>\{TASK_NAME}</URI>
+    <Description>{description}</Description>
+    <URI>\{uri}</URI>
   </RegistrationInfo>
   <Triggers>
     <BootTrigger>
@@ -620,7 +656,7 @@ pub fn task_xml() -> String {
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>"@DIR@\{EXE}"</Command>
+      <Command>"@DIR@\{exe}"</Command>{arguments}
       <WorkingDirectory>@DIR@</WorkingDirectory>
     </Exec>
   </Actions>
@@ -650,11 +686,15 @@ pub struct Plan<'a> {
     pub port: u16,
     /// LHM's password (Install).
     pub secret: &'a str,
+    /// The running PulseTray exe to copy as the SMU helper (Install, on a CPU whose table PulseTray knows), and its
+    /// SHA-256: the copy is checked against it where only administrators can write.
+    pub helper: Option<&'a Path>,
+    pub helper_sha: &'a str,
 }
 
 /// The script that needs administrator rights. Fixed text; the values go in as base64 (nothing in them can
 /// change the script), and they are checked first: absolute local paths, the old exe by its exact name, a real
-/// port, a password of 64 hex digits.
+/// port, a password of 64 hex digits, the helper's SHA-256 as 64 hex digits.
 const SCRIPT: &str = r#"# PulseTray sensor support: the one step that needs administrator rights (see lhmsetup.rs).
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -663,7 +703,10 @@ $action = '@ACTION@'
 $zip = Text64 '@ZIP@'
 $legacy = Text64 '@LEGACY@'
 $sha = '@SHA@'
+$helperFrom = Text64 '@HELPER@'
+$helperSha = '@HELPERSHA@'
 $name = 'PulseTray Sensors'
+$helperTask = 'PulseTray Sensors SMU'
 $sys = [Environment]::SystemDirectory
 $pf = [Environment]::GetFolderPath('ProgramFiles')
 if (-not $pf -or $pf.StartsWith('\\') -or -not [IO.Path]::IsPathRooted($pf)) { exit 17 }
@@ -672,6 +715,7 @@ $new = "$dir.new"
 $old = "$dir.old"
 $pkg = "$dir.zip"
 $exe = Join-Path $dir 'LibreHardwareMonitor.exe'
+$helperExe = Join-Path $dir 'PulseTraySensors.exe'
 $markName = 'pulsetray-sensors.txt'
 
 # A tool of Windows by its full path; its errors are its exit code.
@@ -680,12 +724,12 @@ function Run-Tool([string]$file, [string[]]$arguments) {
   & (Join-Path $sys $file) @arguments 2>&1 | Out-Null
   $LASTEXITCODE
 }
-# Stops LibreHardwareMonitor running from exactly this path (and nothing else). One that runs as SYSTEM can only be
-# ended with the debug privilege administrators have (switched on for this process only).
-function Stop-From([string]$path) {
+# Stops LibreHardwareMonitor (or the SMU helper) running from exactly this path (and nothing else). One that runs as
+# SYSTEM can only be ended with the debug privilege administrators have (switched on for this process only).
+function Stop-From([string]$path, [string]$image = 'LibreHardwareMonitor.exe') {
   if (-not $path) { return }
   try { [Diagnostics.Process]::EnterDebugMode() } catch { }
-  $found = ([wmisearcher]"SELECT ProcessId, ExecutablePath FROM Win32_Process WHERE Name = 'LibreHardwareMonitor.exe'").Get()
+  $found = ([wmisearcher]"SELECT ProcessId, ExecutablePath FROM Win32_Process WHERE Name = '$image'").Get()
   foreach ($p in $found) {
     if ($p.ExecutablePath -and ($p.ExecutablePath -eq $path)) {
       try { $proc = [Diagnostics.Process]::GetProcessById([int]$p.ProcessId); $proc.Kill(); [void]$proc.WaitForExit(15000) } catch { }
@@ -707,10 +751,26 @@ function PawnIO-Version {
 function Ours([string]$d) { Test-Path -LiteralPath (Join-Path $d $markName) }
 function PawnIO-Ours([string]$d) { (Ours $d) -and ((Get-Content -LiteralPath (Join-Path $d $markName) -Raw) -match 'pawnio=1') }
 function Clean { foreach ($p in $new, $pkg) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue } } }
-# Gives up: what was installed before stays and runs again.
+function SHA256-Of([string]$p) { -join ([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($p)) | ForEach-Object { $_.ToString('x2') }) }
+# Copies a stream into a new file; both are closed whatever happens (an open file could not be cleaned up).
+function Save-Stream($res, [string]$path) {
+  try {
+    $out = [IO.File]::Create($path)
+    try { $res.CopyTo($out) } finally { $out.Close() }
+  } finally { $res.Close() }
+}
+# Gives up: what was installed before stays and runs again. The helper's task goes with its exe: never one without
+# the other.
 function Fail([int]$code) {
   Clean
-  if ((Test-Path -LiteralPath $exe) -and (Ours $dir)) { Run-Tool 'schtasks.exe' @('/Run', '/TN', $name) | Out-Null }
+  if ((Test-Path -LiteralPath $exe) -and (Ours $dir)) {
+    Run-Tool 'schtasks.exe' @('/Run', '/TN', $name) | Out-Null
+  }
+  if ((Test-Path -LiteralPath $helperExe) -and (Ours $dir)) {
+    Run-Tool 'schtasks.exe' @('/Run', '/TN', $helperTask) | Out-Null
+  } else {
+    Run-Tool 'schtasks.exe' @('/Delete', '/TN', $helperTask, '/F') | Out-Null
+  }
   exit $code
 }
 
@@ -719,12 +779,15 @@ try {
   if ((Test-Path -LiteralPath $old) -and (Ours $old)) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
   Clean
   Run-Tool 'schtasks.exe' @('/End', '/TN', $name) | Out-Null
+  Run-Tool 'schtasks.exe' @('/End', '/TN', $helperTask) | Out-Null
   Stop-From $exe
+  Stop-From $helperExe 'PulseTraySensors.exe'
   Stop-From $legacy
 
   if ($action -eq 'remove') {
     if (Test-Path -LiteralPath $dir) { Rename-Item -LiteralPath $dir -NewName "$name.old" }
     Run-Tool 'schtasks.exe' @('/Delete', '/TN', $name, '/F') | Out-Null
+    Run-Tool 'schtasks.exe' @('/Delete', '/TN', $helperTask, '/F') | Out-Null
     if (Test-Path -LiteralPath $old) {
       $setup = Join-Path $old 'PawnIO_setup.exe'
       if ((PawnIO-Ours $old) -and (Test-Path -LiteralPath $setup)) { Start-Process -FilePath $setup -ArgumentList '-uninstall' -Wait }
@@ -740,7 +803,7 @@ try {
   if ((Run-Tool 'icacls.exe' @($new, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F')) -ne 0) { Fail 18 }
   # The package is checked again here, after it was copied to a place only administrators can write to.
   Copy-Item -LiteralPath $zip -Destination $pkg
-  $hash = -join ([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($pkg)) | ForEach-Object { $_.ToString('x2') })
+  $hash = SHA256-Of $pkg
   if ($hash -ne $sha) { Fail 11 }
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   [IO.Compression.ZipFile]::ExtractToDirectory($pkg, $new)
@@ -763,10 +826,7 @@ try {
     $res = $asm.GetManifestResourceStream('LibreHardwareMonitor.Resources.PawnIO_setup.exe')
     if (-not $res) { Fail 14 }
     $setup = Join-Path $new 'PawnIO_setup.exe'
-    $out = [IO.File]::Create($setup)
-    $res.CopyTo($out)
-    $out.Close()
-    $res.Close()
+    Save-Stream $res $setup
     # Visible, with -install only, as LibreHardwareMonitor itself runs it: no silent switch is documented, and a
     # hidden installer that waits for a click would hang until the time limit.
     Start-Process -FilePath $setup -ArgumentList '-install' -Wait
@@ -776,17 +836,46 @@ try {
   }
   [IO.File]::WriteAllText((Join-Path $new $markName), "PulseTray sensor support`r`npawnio=$pawn`r`n")
 
+  # The CPU's own limiters (smuhelper.rs), optional: PawnIO's signed RyzenSMU module from the checked package, and a
+  # copy of PulseTray that is checked here, where only administrators can write, before anything runs it.
+  $smu = 0
+  $helperNew = Join-Path $new 'PulseTraySensors.exe'
+  $moduleNew = Join-Path $new 'RyzenSMU.bin'
+  if ($helperFrom) {
+    try {
+      $lib = [Reflection.Assembly]::ReflectionOnlyLoad([IO.File]::ReadAllBytes((Join-Path $new 'LibreHardwareMonitorLib.dll')))
+      $res = $lib.GetManifestResourceStream('LibreHardwareMonitor.Resources.PawnIo.RyzenSMU.bin')
+      if ($res) {
+        Save-Stream $res $moduleNew
+        Copy-Item -LiteralPath $helperFrom -Destination $helperNew
+        if ((SHA256-Of $helperNew) -eq $helperSha) { $smu = 1 }
+      }
+    } catch { $smu = 0 }
+    if ($smu -ne 1) { foreach ($p in $helperNew, $moduleNew) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue } } }
+  }
+
   # The task first (the old folder still runs if it cannot be made), then the folder in one step.
   $xml = (Text64 '@TASK@').Replace('@DIR@', [Security.SecurityElement]::Escape($dir))
   $xmlPath = Join-Path $new 'task.xml'
   [IO.File]::WriteAllText($xmlPath, $xml, [Text.Encoding]::Unicode)
   if ((Run-Tool 'schtasks.exe' @('/Create', '/TN', $name, '/XML', $xmlPath, '/F')) -ne 0) { Fail 16 }
   Remove-Item -LiteralPath $xmlPath -Force
+  if ($smu -eq 1) {
+    $xml = (Text64 '@HELPERTASK@').Replace('@DIR@', [Security.SecurityElement]::Escape($dir))
+    [IO.File]::WriteAllText($xmlPath, $xml, [Text.Encoding]::Unicode)
+    if ((Run-Tool 'schtasks.exe' @('/Create', '/TN', $helperTask, '/XML', $xmlPath, '/F')) -ne 0) { $smu = 0 }
+    Remove-Item -LiteralPath $xmlPath -Force
+  }
+  if ($smu -ne 1) {
+    Run-Tool 'schtasks.exe' @('/Delete', '/TN', $helperTask, '/F') | Out-Null
+    foreach ($p in $helperNew, $moduleNew) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue } }
+  }
   if (Test-Path -LiteralPath $dir) { Rename-Item -LiteralPath $dir -NewName "$name.old" }
   try { Rename-Item -LiteralPath $new -NewName $name }
   catch { if (Test-Path -LiteralPath $old) { Rename-Item -LiteralPath $old -NewName $name }; Fail 19 }
   if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
   Run-Tool 'schtasks.exe' @('/Run', '/TN', $name) | Out-Null
+  if ($smu -eq 1) { Run-Tool 'schtasks.exe' @('/Run', '/TN', $helperTask) | Out-Null }
   exit 0
 } catch { Fail 19 }
 "#;
@@ -811,6 +900,20 @@ pub fn script(plan: &Plan) -> Result<String, SetupErr> {
         Some(p) => text(p)?,
         None => String::new(),
     };
+    let helper = match (plan.action, plan.helper) {
+        (Action::Install, Some(p)) => {
+            let exe = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+            if !plain_absolute(p) || !exe {
+                return Err(bad("helper path"));
+            }
+            if !valid_secret(plan.helper_sha) {
+                return Err(bad("helper hash"));
+            }
+            text(p)?
+        }
+        _ => String::new(),
+    };
+    let helper_sha = if helper.is_empty() { "" } else { plan.helper_sha };
     let (action, zip, config) = match plan.action {
         Action::Install => {
             let zip = plan.zip.ok_or_else(|| bad("no package"))?;
@@ -832,6 +935,9 @@ pub fn script(plan: &Plan) -> Result<String, SetupErr> {
         .replace("@ZIP@", &b64(&zip))
         .replace("@LEGACY@", &b64(&legacy))
         .replace("@SHA@", RELEASE_SHA256)
+        .replace("@HELPERSHA@", helper_sha)
+        .replace("@HELPERTASK@", &b64(&helper_task_xml()))
+        .replace("@HELPER@", &b64(&helper))
         .replace("@CONFIG@", &b64(&config))
         .replace("@TASK@", &b64(&task_xml())))
 }
@@ -978,10 +1084,23 @@ pub fn install(port: u16, around_prompt: impl Fn(bool)) -> Result<(), SetupErr> 
         return Err(e);
     }
     let secret = new_secret()?;
+    // The SMU helper (smuhelper.rs) only where PulseTray knows the CPU's table: this very exe, by its hash.
+    let helper = std::env::current_exe().ok().filter(|p| crate::smu::known_cpu() && plain_absolute(p));
+    let helper_sha = helper.as_deref().and_then(|p| sha256_of(p).ok()).unwrap_or_default();
+    let helper = helper.filter(|_| valid_secret(&helper_sha));
     // Recorded before the prompt: whatever happens next, the password of what may get installed is known.
-    let mut state = State { mode: Mode::Pending, port, secret: secret.clone(), step: 0 };
+    let smu = helper.as_ref().map(|_| env!("CARGO_PKG_VERSION").to_string());
+    let mut state = State { mode: Mode::Pending, port, secret: secret.clone(), step: 0, smu };
     let done = save_state(&state).and_then(|()| {
-        let plan = Plan { action: Action::Install, zip: Some(&zip_path), legacy: legacy_exe.as_deref(), port, secret: &secret };
+        let plan = Plan {
+            action: Action::Install,
+            zip: Some(&zip_path),
+            legacy: legacy_exe.as_deref(),
+            port,
+            secret: &secret,
+            helper: helper.as_deref(),
+            helper_sha: &helper_sha,
+        };
         elevate(&plan, &around_prompt)
     });
     let _ = std::fs::remove_file(&zip_path);
@@ -992,6 +1111,7 @@ pub fn install(port: u16, around_prompt: impl Fn(bool)) -> Result<(), SetupErr> 
     }
     state.mode = Mode::Service;
     let _ = save_state(&state);
+    SMU_TRIED.store(tried_now(state.smu.as_deref()), Ordering::Relaxed);
     lhm::set_auth(Some(lhm::Auth { secret, step: 0 }));
     if let Some(dir) = legacy {
         finish_legacy(&dir);
@@ -1009,7 +1129,7 @@ pub fn remove(around_prompt: impl Fn(bool)) -> Result<(), SetupErr> {
     let legacy = legacy_dir().filter(|d| legacy_present(d));
     let legacy_exe = legacy.as_ref().map(|d| d.join(EXE)).filter(|exe| running_from(exe));
     if service || legacy_exe.is_some() {
-        let plan = Plan { action: Action::Remove, zip: None, legacy: legacy_exe.as_deref(), port: 0, secret: "" };
+        let plan = Plan { action: Action::Remove, zip: None, legacy: legacy_exe.as_deref(), port: 0, secret: "", helper: None, helper_sha: "" };
         elevate(&plan, &around_prompt)?;
     }
     if let Some(dir) = legacy {
@@ -1151,7 +1271,7 @@ mod tests {
     #[test]
     fn the_record_keeps_the_secret_only_encrypted() {
         let secret = "0123456789abcdef".repeat(4);
-        let s = State { mode: Mode::Service, port: 8085, secret: secret.clone(), step: 7 };
+        let s = State { mode: Mode::Service, port: 8085, secret: secret.clone(), step: 7, smu: None };
         let text = encode_state(&s, fake_protect).expect("encoded");
         assert!(!text.contains(&secret), "{text}");
         assert!(text.contains("\"mode\": \"service\"") && text.contains("\"step\": 7"));
@@ -1162,8 +1282,22 @@ mod tests {
         assert_eq!(decode_state("{}", fake_unprotect), None);
         assert_eq!(decode_state("not json", fake_unprotect), None);
         assert_eq!(encode_state(&s, |_| None), None, "nothing is written in the clear when encryption fails");
-        let pending = State { mode: Mode::Pending, ..s };
+        let pending = State { mode: Mode::Pending, ..s.clone() };
         assert_eq!(decode_state(&encode_state(&pending, fake_protect).expect("encoded"), fake_unprotect).map(|s| s.mode), Some(Mode::Pending));
+        // the version that set the SMU helper up: kept, and a record from before it still reads
+        assert!(!text.contains("smu"), "no field while there was no attempt");
+        let tried = State { smu: Some("1.0.28".into()), ..s };
+        assert_eq!(decode_state(&encode_state(&tried, fake_protect).expect("encoded"), fake_unprotect), Some(tried.clone()));
+    }
+
+    #[test]
+    fn the_smu_update_is_offered_once_per_pulsetray_version() {
+        assert!(tried_now(Some(env!("CARGO_PKG_VERSION"))));
+        assert!(!tried_now(Some("0.0.1")), "an attempt of an older version: the new one may try again");
+        assert!(!tried_now(None));
+        // recorded with every set-up that included the helper, and only then
+        let src = include_str!("lhmsetup.rs");
+        assert!(src.contains("let smu = helper.as_ref().map(|_| env!(\"CARGO_PKG_VERSION\").to_string());"));
     }
 
     #[test]
@@ -1254,7 +1388,7 @@ mod tests {
     }
 
     fn plan<'a>(zip: &'a Path, legacy: Option<&'a Path>, secret: &'a str) -> Plan<'a> {
-        Plan { action: Action::Install, zip: Some(zip), legacy, port: 8085, secret }
+        Plan { action: Action::Install, zip: Some(zip), legacy, port: 8085, secret, helper: None, helper_sha: "" }
     }
 
     /// The base64 value a script line carries.
@@ -1274,7 +1408,7 @@ mod tests {
         let zip = Path::new(r"C:\Users\Öğrenci D'Arc\AppData\Local\Temp\pulsetray-lhm-1.zip");
         let legacy = Path::new(r"C:\Users\Öğrenci D'Arc\AppData\Local\LibreHardwareMonitor\LibreHardwareMonitor.exe");
         let s = script(&plan(zip, Some(legacy), &secret)).expect("a script");
-        for token in ["@ACTION@", "@ZIP@", "@LEGACY@", "@SHA@", "@CONFIG@", "@TASK@"] {
+        for token in ["@ACTION@", "@ZIP@", "@LEGACY@", "@SHA@", "@CONFIG@", "@TASK@", "@HELPER@", "@HELPERSHA@", "@HELPERTASK@"] {
             assert!(!s.contains(token), "{token} filled in");
         }
         assert!(s.contains("$action = 'install'"));
@@ -1296,6 +1430,66 @@ mod tests {
     }
 
     #[test]
+    fn the_smu_helper_is_a_checked_copy_of_pulsetray_with_its_own_task() {
+        let secret = "cd".repeat(32);
+        let sha = "ab".repeat(32);
+        let exe = Path::new(r"C:\Users\Öğrenci\AppData\Local\PulseTray\PulseTray.exe");
+        let zip = Path::new(r"C:\Temp\x.zip");
+        let s = script(&Plan { helper: Some(exe), helper_sha: &sha, ..plan(zip, None, &secret) }).expect("a script");
+        assert_eq!(unb64(value_of(&s, "helperFrom")), exe.to_str().expect("text"));
+        assert!(s.contains(&format!("$helperSha = '{sha}'")) && !s.contains("Öğrenci"));
+        let tasks: Vec<String> = s.lines().filter(|l| l.contains("$xml = (Text64 '")).map(|l| unb64(l.split('\'').nth(1).expect("base64"))).collect();
+        assert_eq!(tasks, [task_xml(), helper_task_xml()]);
+        // without a helper (another CPU): nothing is copied and an old helper task goes
+        let none = script(&plan(zip, None, &secret)).expect("a script");
+        assert_eq!(unb64(value_of(&none, "helperFrom")), "");
+        assert!(none.contains("$helperSha = ''"));
+        assert!(none.contains("if ($smu -ne 1) {\n    Run-Tool 'schtasks.exe' @('/Delete', '/TN', $helperTask, '/F')"));
+        // the order: module and copy into the closed folder, the copy checked there, its task only when it matched,
+        // started only after the folder is in place
+        let at = |part: &str| s.find(part).unwrap_or_else(|| panic!("{part}"));
+        assert!(at("'*S-1-5-18:(OI)(CI)F'") < at("Copy-Item -LiteralPath $helperFrom -Destination $helperNew"));
+        assert!(at("GetManifestResourceStream('LibreHardwareMonitor.Resources.PawnIo.RyzenSMU.bin')") < at("Copy-Item -LiteralPath $helperFrom"));
+        assert!(at("Copy-Item -LiteralPath $helperFrom") < at("if ((SHA256-Of $helperNew) -eq $helperSha) { $smu = 1 }"));
+        assert!(at("if ((SHA256-Of $helperNew) -eq $helperSha) { $smu = 1 }") < at("@('/Create', '/TN', $helperTask"));
+        assert!(at("@('/Create', '/TN', $helperTask") < at("Rename-Item -LiteralPath $new -NewName $name"));
+        assert!(at("Rename-Item -LiteralPath $new -NewName $name") < at("if ($smu -eq 1) { Run-Tool 'schtasks.exe' @('/Run', '/TN', $helperTask)"));
+        // a copy that doesn't match is deleted again, never run; the helper is optional (no Fail for it)
+        assert!(s.contains("if ($smu -ne 1) { foreach ($p in $helperNew, $moduleNew) {"));
+        let helper_part = &s[at("$smu = 0")..at("# The task first")];
+        assert!(!helper_part.contains("Fail "), "LHM is set up as before when the helper can't be");
+        // it is stopped by its exact path and its task removed with everything else
+        assert!(s.contains("Stop-From $helperExe 'PulseTraySensors.exe'"));
+        assert!(s.contains("Run-Tool 'schtasks.exe' @('/End', '/TN', $helperTask)"));
+        assert!(s.contains("Run-Tool 'schtasks.exe' @('/Delete', '/TN', $helperTask, '/F') | Out-Null\n    if (Test-Path -LiteralPath $old)"), "on removal");
+        assert!(s.contains("$helperExe = Join-Path $dir 'PulseTraySensors.exe'") && crate::smuhelper::EXE_NAME == "PulseTraySensors.exe");
+        assert!(s.contains("$moduleNew = Join-Path $new 'RyzenSMU.bin'") && crate::smuhelper::MODULE_NAME == "RyzenSMU.bin");
+        assert!(s.contains(&format!("$helperTask = '{HELPER_TASK}'")));
+    }
+
+    #[test]
+    fn the_helpers_task_is_lhms_with_its_own_exe_and_switch() {
+        let xml = helper_task_xml();
+        for part in [
+            "<BootTrigger>",
+            "<UserId>S-1-5-18</UserId>",
+            "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+            "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+            "<Command>\"@DIR@\\PulseTraySensors.exe\"</Command>\n      <Arguments>--sensor-smu</Arguments>",
+            "<WorkingDirectory>@DIR@</WorkingDirectory>",
+            "<URI>\\PulseTray Sensors SMU</URI>",
+        ] {
+            assert!(xml.contains(part), "{part}");
+        }
+        // everything but the name, the description and the action is LHM's
+        let lhm = task_xml();
+        let without = xml.replace("\n      <Arguments>--sensor-smu</Arguments>", "");
+        assert_eq!(without.lines().count(), lhm.lines().count(), "the one <Arguments> line");
+        let differ: Vec<(&str, &str)> = lhm.lines().zip(without.lines()).filter(|(a, b)| a != b).collect();
+        assert_eq!(differ.len(), 3, "{differ:?}");
+    }
+
+    #[test]
     fn values_that_are_not_what_they_should_be_are_refused() {
         let secret = "cd".repeat(32);
         let zip = Path::new(r"C:\Temp\pulsetray-lhm-1.zip");
@@ -1306,8 +1500,18 @@ mod tests {
         for bad_zip in [r"pulsetray-lhm-1.zip", r"\\server\share\x.zip", r"C:\Temp\..\x.zip", "C:/Temp/x.zip"] {
             assert!(script(&plan(Path::new(bad_zip), None, &secret)).is_err(), "{bad_zip:?}");
         }
-        assert!(script(&Plan { action: Action::Install, zip: None, legacy: None, port: 8085, secret: &secret }).is_err());
-        assert!(script(&Plan { action: Action::Install, zip: Some(zip), legacy: None, port: 0, secret: &secret }).is_err());
+        assert!(script(&Plan { zip: None, ..plan(zip, None, &secret) }).is_err());
+        assert!(script(&Plan { port: 0, ..plan(zip, None, &secret) }).is_err());
+        // the helper: an absolute local exe, with a full hash
+        let sha = "ab".repeat(32);
+        let helper = |p: &'static str, h: &str| script(&Plan { helper: Some(Path::new(p)), helper_sha: h, ..plan(zip, None, &secret) }).map(|_| ());
+        assert!(helper(r"C:\Users\x\AppData\Local\PulseTray\PulseTray.exe", &sha).is_ok());
+        for bad in [r"PulseTray.exe", r"\\server\share\PulseTray.exe", r"C:\x\..\PulseTray.exe", r"C:\x\PulseTray.ps1", "C:/x/PulseTray.exe"] {
+            assert!(helper(bad, &sha).is_err(), "{bad:?}");
+        }
+        for bad in ["", "x", &"AB".repeat(32), &format!("{}'", "a".repeat(63))] {
+            assert!(helper(r"C:\x\PulseTray.exe", bad).is_err(), "{bad:?}");
+        }
         // only the old set-up's exe may be stopped: never another program, never another LHM
         for bad_legacy in [
             r"C:\Windows\System32\svchost.exe",
@@ -1320,7 +1524,9 @@ mod tests {
         }
         assert!(script(&plan(zip, Some(Path::new(r"c:\users\x\appdata\local\librehardwaremonitor\librehardwaremonitor.exe")), &secret)).is_ok());
         // removing needs neither a package nor a password
-        let rm = script(&Plan { action: Action::Remove, zip: None, legacy: None, port: 0, secret: "" }).expect("a script");
+        let rm = script(&Plan { action: Action::Remove, zip: None, legacy: None, port: 0, secret: "", helper: Some(Path::new(r"C:\x\PulseTray.exe")), helper_sha: "" })
+            .expect("a script");
+        assert_eq!(unb64(value_of(&rm, "helperFrom")), "", "removing copies nothing");
         assert!(rm.contains("$action = 'remove'"));
         assert_eq!(unb64(value_of(&rm, "zip")), "");
     }
@@ -1353,6 +1559,12 @@ mod tests {
         assert!(s.find("Fail 15").expect("pawnio") < s.find("'/Create'").expect("task"));
         // a folder that is not PulseTray's is never changed
         assert!(s.contains("if ((Test-Path -LiteralPath $dir) -and -not (Ours $dir)) { exit 13 }"));
+        // giving up: the helper's task never outlives its exe; copied streams are closed whatever happens
+        let fail = &s[s.find("function Fail(").expect("Fail")..s.find("\ntry {").expect("the body")];
+        assert!(fail.contains("Run-Tool 'schtasks.exe' @('/Delete', '/TN', $helperTask, '/F')"), "{fail}");
+        assert!(s.contains("try { $res.CopyTo($out) } finally { $out.Close() }"));
+        assert_eq!(s.matches("$res.CopyTo(").count(), 1, "only through Save-Stream");
+        assert_eq!(s.matches("Save-Stream $res ").count(), 2, "PawnIO's set-up and the RyzenSMU module");
     }
 
     #[test]

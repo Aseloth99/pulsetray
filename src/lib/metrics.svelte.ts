@@ -5,8 +5,19 @@ import { settings } from "./settings.svelte";
 export type { PhysDisk } from "./disks";
 import type { PhysDisk } from "./disks";
 import { npuMem } from "./gpus";
-import { cpuLimited, gpuLimited, hold, type CpuLimit, type Held, type TmtFields } from "./limits";
-export type { CpuLimit } from "./limits";
+import {
+  cpuLimitView,
+  cpuViewLimited,
+  gpuLimited,
+  hold,
+  sameCpuView,
+  type CpuLimit,
+  type CpuLimitView,
+  type Held,
+  type Limiters,
+  type TmtFields,
+} from "./limits";
+export type { CpuLimit, CpuLimitView, Limiters } from "./limits";
 export type { SensorReport } from "./sensors";
 import type { SensorReport } from "./sensors";
 
@@ -46,8 +57,12 @@ export interface GpuSensors {
   fanPct: number | null;
   powerW: number | null;
   powerLimitW: number | null;
-  /** Why the card runs below full clock (NVIDIA only, limits.ts `GPU_REASONS`); [] = nothing; null = not known. */
+  /** Why the card runs below full clock, as its driver reports it (NVIDIA, AMD, Intel; limits.ts `GPU_REASONS`);
+   *  [] = nothing; null = the driver doesn't say. */
   limitReasons?: string[] | null;
+  /** "driver" with the reasons, null without; "off" (Intel): Level Zero is switched off on this PC after it crashed
+   *  PulseTray once. */
+  limitSource?: string | null;
 }
 
 export interface Gpu {
@@ -183,6 +198,9 @@ export interface FpsReading {
   /** null while the app in front draws nothing (desktop, a document, a paused app). */
   fps: number | null;
   frameMs: number | null;
+  /** "1 % low": the average frame rate of the slowest 1 % of frames over the last 20 s (null until there are enough;
+   *  missing from an older backend). */
+  low1?: number | null;
   /** The app in front (exe name). */
   app: string;
   /** "denied": Windows refused the trace session (not admin / not in Performance Log Users); "failed". */
@@ -207,6 +225,13 @@ export interface Metrics {
   cpuPowerSrc?: string;
   /** How far Windows lets the CPU run and why not further (limits.ts); null where Windows has no such counters. */
   cpuLimit?: CpuLimit | null;
+  /** Why the CPU runs below full speed, measured only (cpulimit.rs): "power", "current", "thermal", "os"; [] = the
+   *  source shows no limit reached; null = nothing measures it on this PC. */
+  cpuLimitReasons?: string[] | null;
+  /** "smu" (an AMD Ryzen's own limiters), "msr" (throttle status bits), "os" (Windows' counters); null with them. */
+  cpuLimitSource?: string | null;
+  /** The measured limiters (value / limit of PPT, TDC, EDC, temperature). */
+  cpuLimiters?: Limiters | null;
   memTotal: number;
   memUsed: number;
   memAvailable: number;
@@ -336,9 +361,14 @@ class Store {
   private loading = 0;
   /**
    * The CPU's and each GPU's (by LUID) limit as the tiles show it: the current one, kept a few seconds after it ends
-   * so a limit that comes and goes doesn't make the line flicker (limits.ts `hold`).
+   * so a limit that comes and goes doesn't make the line flicker (limits.ts `hold`). `cpuIdle`: the CPU line while
+   * nothing limits it (where the estimate can be made the line stays, reading "None").
    */
-  limits = $state.raw<{ cpu: Held<CpuLimit> | null; gpus: Record<string, Held<string[]>> }>({ cpu: null, gpus: {} });
+  limits = $state.raw<{ cpu: Held<CpuLimitView> | null; cpuIdle: CpuLimitView | null; gpus: Record<string, Held<string[]>> }>({
+    cpu: null,
+    cpuIdle: null,
+    gpus: {},
+  });
 
   private holdLimits(m: Metrics) {
     const now = m.tsMs ?? Date.now();
@@ -347,15 +377,19 @@ class Store {
       const h = hold(this.limits.gpus[g.luid] ?? null, gpuLimited(g.sensors.limitReasons), now);
       if (h) gpus[g.luid] = h;
     }
-    const cpu = hold(this.limits.cpu, cpuLimited(m.cpuLimit), now);
+    const view = cpuLimitView(m.cpuLimit, m);
+    const cpu = hold(this.limits.cpu, cpuViewLimited(view) ? view : null, now);
+    const idle = cpuViewLimited(view) ? null : view;
+    const cpuIdle = sameCpuView(idle, this.limits.cpuIdle) ? this.limits.cpuIdle : idle;
     const same = (a: Held<unknown> | null | undefined, b: Held<unknown> | null | undefined) => a === b;
     const prevIds = Object.keys(this.limits.gpus);
     const unchanged =
       same(cpu, this.limits.cpu) &&
+      cpuIdle === this.limits.cpuIdle &&
       prevIds.length === Object.keys(gpus).length &&
       prevIds.every((id) => same(gpus[id], this.limits.gpus[id]));
     // Nothing limited before or now (the usual case): no new object, nothing on screen recomputes.
-    if (!unchanged) this.limits = { cpu, gpus };
+    if (!unchanged) this.limits = { cpu, cpuIdle, gpus };
   }
 
   private apply(m: Metrics) {

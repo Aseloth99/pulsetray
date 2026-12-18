@@ -24,6 +24,9 @@ pub struct FpsReading {
     pub fps: Option<f32>,
     /// Average time between those frames (ms).
     pub frame_ms: Option<f32>,
+    /// "1 % low": the average frame rate of the slowest 1 % of the frames over the last `LOW_WINDOW` (how bad the
+    /// stutters are, which the average hides). None until there are `LOW_MIN_FRAMES` frames to judge.
+    pub low1: Option<f32>,
     /// The app in front (exe name without ".exe"), empty for none.
     pub app: String,
     /// Why there is no measurement at all: "denied" (Windows refused the trace session), "failed"; empty when running.
@@ -95,6 +98,73 @@ fn rates_of(sources: &[VecDeque<i64>; SOURCES], now: i64) -> (Option<f32>, Optio
     (api, kernel)
 }
 
+/// The source the frame rate is taken from (the first one with a rate, DirectX before the kernel's copy).
+fn source_of(sources: &[VecDeque<i64>; SOURCES], now: i64, api: bool) -> Option<usize> {
+    let range = if api { 0..SRC_KERNEL_DETAILED } else { SRC_KERNEL_DETAILED..SOURCES };
+    range.into_iter().find(|&i| rate(&sources[i], now).is_some())
+}
+
+/// The 1 % low is judged over this much of the app's frames...
+const LOW_WINDOW: i64 = 20 * SECOND;
+/// ...once there are this many (fewer would make "the slowest 1 %" less than one frame)...
+const LOW_MIN_FRAMES: usize = 100;
+/// ...and a gap longer than this between two frames is a pause (a menu, a loading screen), not a slow frame.
+const LOW_MAX_GAP: i64 = SECOND;
+
+/// The time between the presents of the app in front over the last `LOW_WINDOW`, for the 1 % low.
+#[derive(Default)]
+struct Lows {
+    /// The process and the source the frames come from (another one starts over).
+    key: (u32, usize),
+    /// The newest present already counted.
+    last: Option<i64>,
+    /// (present time, time since the one before), oldest first.
+    frames: VecDeque<(i64, i64)>,
+}
+
+impl Lows {
+    /// The presents `times` (oldest first, the last `KEEP` of them) of `pid` through `src`: the new ones are added.
+    fn feed(&mut self, pid: u32, src: usize, times: &VecDeque<i64>) {
+        if self.key != (pid, src) {
+            *self = Lows { key: (pid, src), ..Default::default() };
+        }
+        // The queue still holds the last counted present (it keeps 2 s, read every second): the next one follows it
+        // directly. Otherwise frames may have been dropped in between, and that first gap is not one frame's time.
+        let mut prev = self.last.filter(|&l| times.front().is_some_and(|&f| f <= l));
+        for &t in times {
+            if self.last.is_some_and(|l| t <= l) {
+                continue;
+            }
+            if let Some(p) = prev {
+                let dt = t - p;
+                if dt > 0 && dt <= LOW_MAX_GAP {
+                    self.frames.push_back((t, dt));
+                }
+            }
+            prev = Some(t);
+            self.last = Some(t);
+        }
+        if let Some(&(newest, _)) = self.frames.back() {
+            while self.frames.front().is_some_and(|&(t, _)| t < newest - LOW_WINDOW) {
+                self.frames.pop_front();
+            }
+        }
+    }
+
+    /// The average frame rate of the slowest 1 % of the frames (at least one frame).
+    fn low1(&self) -> Option<f32> {
+        if self.frames.len() < LOW_MIN_FRAMES {
+            return None;
+        }
+        let mut dts: Vec<i64> = self.frames.iter().map(|&(_, dt)| dt).collect();
+        let n = (dts.len() / 100).max(1);
+        dts.select_nth_unstable_by(n - 1, |a, b| b.cmp(a));
+        let slowest = &dts[..n];
+        let avg = slowest.iter().sum::<i64>() as f64 / n as f64;
+        (avg > 0.0).then(|| (SECOND as f64 / avg) as f32)
+    }
+}
+
 /// How long the kernel is listened to for an app in front before deciding it draws nothing (events come up to a
 /// second late), and how long such an app is then left alone.
 const PROBE: Duration = Duration::from_secs(4);
@@ -151,6 +221,7 @@ pub struct FpsMeter {
     /// The process in front and its name (looked up when it changes).
     front: (u32, String),
     plan: KernelPlan,
+    lows: Lows,
     /// PulseTray is quitting: the session must not be started again (it would outlive the process).
     closed: bool,
 }
@@ -166,6 +237,7 @@ impl FpsMeter {
             retry_at: None,
             front: (0, String::new()),
             plan: KernelPlan::default(),
+            lows: Lows::default(),
             closed: false,
         }
     }
@@ -232,25 +304,33 @@ impl FpsMeter {
             self.front = (pid, name);
         }
         let now = imp::now_filetime();
-        let (api, kernel) = {
+        // A copy of the app's presents (two seconds of them): the counting below runs without holding up the trace.
+        let presents = {
             let mut guard = PRESENTS.lock().unwrap();
-            guard
-                .as_mut()
-                .map(|p| {
-                    p.prune(now);
-                    p.by_pid.get(&pid).map(|s| rates_of(s, now)).unwrap_or_default()
-                })
-                .unwrap_or_default()
+            guard.as_mut().and_then(|p| {
+                p.prune(now);
+                p.by_pid.get(&pid).cloned()
+            })
         };
+        let (api, kernel) = presents.as_ref().map(|s| rates_of(s, now)).unwrap_or_default();
         let listen = self.plan.decide(pid, api.is_some(), kernel.is_some(), Instant::now());
         #[cfg(windows)]
         if let Some(r) = self.running.as_mut() {
             r.set_kernel(listen);
         }
         let fps = api.or(if listen { kernel } else { None });
+        let low1 = match (fps, presents.as_ref()) {
+            (Some(_), Some(s)) => source_of(s, now, api.is_some()).and_then(|src| {
+                self.lows.feed(pid, src, &s[src]);
+                self.lows.low1()
+            }),
+            _ => None,
+        };
         FpsReading {
             fps: fps.map(|f| (f * 10.0).round() / 10.0),
             frame_ms: fps.filter(|&f| f > 0.0).map(|f| ((1000.0 / f) * 10.0).round() / 10.0),
+            // never above the average (one window is longer than the other)
+            low1: low1.map(|l| (l.min(fps.unwrap_or(l)) * 10.0).round() / 10.0),
             app: self.front.1.clone(),
             error: String::new(),
         }
@@ -599,6 +679,89 @@ mod tests {
         let n = (fps * secs) as i64;
         let step = (SECOND as f64 / fps) as i64;
         (0..n).map(|i| end - (n - 1 - i) * step).collect()
+    }
+
+    /// `secs` of presents at `fps`, every `hitch_every`-th frame taking `hitch_ms` instead, ending at `end`.
+    fn paced(fps: f64, secs: f64, end: i64, hitch_every: usize, hitch_ms: f64) -> Vec<i64> {
+        let step = SECOND as f64 / fps;
+        let n = (fps * secs) as usize;
+        let mut t = 0.0;
+        let mut out = vec![0i64];
+        for i in 1..n {
+            t += if hitch_every > 0 && i % hitch_every == 0 { hitch_ms * 10_000.0 } else { step };
+            out.push(t as i64);
+        }
+        let shift = end - *out.last().unwrap();
+        out.into_iter().map(|x| x + shift).collect()
+    }
+
+    /// Feeds `times` the way `read` does: once a second, each time the last `KEEP` of them.
+    fn feed_like_read(l: &mut Lows, pid: u32, times: &[i64]) {
+        let (first, last) = (times[0], *times.last().unwrap());
+        let mut now = first + SECOND;
+        loop {
+            let q: VecDeque<i64> = times.iter().copied().filter(|&t| t <= now && t > now - KEEP).collect();
+            l.feed(pid, SRC_DXGI, &q);
+            if now >= last {
+                break;
+            }
+            now = (now + SECOND).min(last);
+        }
+    }
+
+    #[test]
+    fn the_1_percent_low_is_the_slowest_frames_average() {
+        let end = 5_000 * SECOND;
+        // a steady 60 FPS: the 1 % low is 60 too
+        let mut l = Lows::default();
+        feed_like_read(&mut l, 7, &paced(60.0, 15.0, end, 0, 0.0));
+        let low = l.low1().unwrap();
+        assert!((low - 60.0).abs() < 0.5, "{low}");
+        // a 50 ms hitch every 100th frame: the average barely moves, the 1 % low shows the stutter (20 FPS)
+        let mut l = Lows::default();
+        feed_like_read(&mut l, 7, &paced(60.0, 15.0, end, 100, 50.0));
+        let low = l.low1().unwrap();
+        assert!((low - 20.0).abs() < 1.0, "{low}");
+        // a pause (a menu) of 3 s is no slow frame
+        let mut times = paced(60.0, 5.0, end - 8 * SECOND, 0, 0.0);
+        times.extend(paced(60.0, 5.0, end, 0, 0.0));
+        let mut l = Lows::default();
+        feed_like_read(&mut l, 7, &times);
+        assert!((l.low1().unwrap() - 60.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn the_1_percent_low_waits_for_enough_frames_and_starts_over_for_another_app() {
+        let end = 5_000 * SECOND;
+        let mut l = Lows::default();
+        feed_like_read(&mut l, 7, &paced(60.0, 1.5, end, 0, 0.0));
+        assert_eq!(l.low1(), None, "90 frames are too few to name a slowest 1 %");
+        feed_like_read(&mut l, 7, &paced(30.0, 10.0, end + 10 * SECOND, 0, 0.0));
+        assert!(l.low1().is_some());
+        // another app in front: its own frames only
+        feed_like_read(&mut l, 8, &paced(144.0, 2.0, end + 12 * SECOND, 0, 0.0));
+        let low = l.low1().unwrap();
+        assert!((low - 144.0).abs() < 2.0, "{low}");
+        // only the last 20 s count
+        let mut l = Lows::default();
+        let mut times = paced(60.0, 10.0, end, 10, 100.0);
+        times.extend(paced(60.0, 25.0, end + 25 * SECOND, 0, 0.0));
+        feed_like_read(&mut l, 7, &times);
+        assert!((l.low1().unwrap() - 60.0).abs() < 0.5, "old stutters scrolled out");
+    }
+
+    #[test]
+    fn frames_lost_between_two_reads_are_not_one_long_frame() {
+        let end = 5_000 * SECOND;
+        let times: VecDeque<i64> = paced(60.0, 2.0, end, 0, 0.0).into_iter().collect();
+        let mut l = Lows::default();
+        l.feed(7, SRC_DXGI, &times);
+        let n = l.frames.len();
+        // the next read comes 5 s later: the queue holds only its last 2 s, nothing joins up with what was counted
+        let later: VecDeque<i64> = paced(60.0, 2.0, end + 5 * SECOND, 0, 0.0).into_iter().collect();
+        l.feed(7, SRC_DXGI, &later);
+        assert_eq!(l.frames.len(), n + later.len() - 1, "every frame but the first after the gap");
+        assert!(l.frames.iter().all(|&(_, dt)| dt < SECOND / 50));
     }
 
     #[test]

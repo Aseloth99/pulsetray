@@ -74,7 +74,7 @@ pub struct Alert {
 }
 
 const MEMORY_PCT: f64 = 90.0;
-const CPU_TEMP: f32 = 90.0;
+pub const CPU_TEMP: f32 = 90.0;
 /// A drive that doesn't say where its warning temperature is.
 const DRIVE_TEMP: i16 = 70;
 const SUSTAIN: Duration = Duration::from_secs(30);
