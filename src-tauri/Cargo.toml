@@ -1,6 +1,6 @@
 [package]
 name = "pulsetray"
-version = "1.1.0"
+version = "1.1.1"
 description = "Lightweight system monitor for the Windows tray"
 license = "MIT"
 authors = ["PulseTray"]
@@ -13,12 +13,14 @@ edition = "2024"
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "pulsetray_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+app-kit = { path = "../crates/app-kit" }
+app-shell = { path = "../crates/app-shell" }
 tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -26,12 +28,10 @@ sysinfo = "0.39.6"
 tauri-plugin-single-instance = "2.5.3"
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Performance", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_Console", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_WiFi", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Diagnostics_Etw", "Win32_System_Time", "Win32_System_TaskScheduler", "Win32_System_Variant", "Win32_System_Ole", "Wdk_Graphics_Direct3D", "Wdk_Foundation", "Wdk_System_SystemInformation", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_HiDpi", "Foundation", "Foundation_Collections", "Data_Xml_Dom", "UI_Notifications", "Networking_Connectivity"] }
 wmi = { version = "0.18.4", default-features = false }
-# 3.6 switched its default TLS crypto from ring to aws-lc-rs (a C library that needs cmake to build and makes the exe
-# bigger); the update check doesn't need it, so stay on 3.5 until moving to `rustls-no-provider` + ring on purpose.
-ureq = { version = "~3.5", features = ["json"] }
+# Sensor Support's download and its answers. (3.6 switched its default TLS crypto from ring to aws-lc-rs, a C library that
+# needs cmake to build and makes the exe bigger: stay on 3.5, like app-kit.)
+ureq = "~3.5"
 sha2 = "0.11.0"
-url = "2.5.8"
-zip = { version = "9.0.2", default-features = false, features = ["deflate"] }
 tauri-plugin-global-shortcut = "2"
 # Same version tauri's wry uses; only to name the WebView2 interface that trims memory while the popup is hidden.
 webview2-com = "0.39"

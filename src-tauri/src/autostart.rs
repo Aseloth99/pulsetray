@@ -137,7 +137,7 @@ pub fn same_path(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
-/// An update moved the exe to a new name (see `updater::settle_name`): the start-at-login entry follows, but only when
+/// An update moved the exe to a new name (see `settle::settle_name`): the start-at-login entry follows, but only when
 /// it pointed at the old file, so another copy's entry is never taken over.
 #[cfg(windows)]
 pub fn follow_rename(identifier: &str, old: &Path, new: &Path) {

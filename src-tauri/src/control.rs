@@ -10,6 +10,7 @@
 
 use crate::procs;
 use serde::Serialize;
+use std::collections::HashSet;
 
 // Windows priority classes (the `dwCreationFlags` values; see SetPriorityClass). REALTIME is deliberately never
 // offered: it can starve the kernel's own threads and lock up the whole machine.
@@ -91,6 +92,8 @@ pub struct ControlResult {
     pub failed: u32,
     /// PulseTray's own process tree: never touched from here.
     pub own: u32,
+    /// Windows' own idle / System process: nothing can change it.
+    pub system: u32,
 }
 
 /// One logical processor as the menu lists it (core indices are small, so they survive JSON as plain numbers;
@@ -120,13 +123,51 @@ pub struct ControlInfo {
     pub multi_group: bool,
     /// At least one of the app's processes could be opened to read these.
     pub readable: bool,
+    /// Why not, when `readable` is false.
+    pub why: Option<Unreadable>,
+}
+
+/// Why nothing could be read of an app, so the menu can say it instead of a bare "not available".
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Unreadable {
+    /// It has closed since the list was measured (the list is a few seconds old).
+    Gone,
+    /// Windows refused: it runs as administrator, as a service or for another user.
+    Denied,
+    /// PulseTray itself.
+    Own,
+    /// The idle / System process.
+    System,
+}
+
+/// What a pid from the list is right now.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Target {
+    /// It has exited, or another program has this pid by now.
+    Gone,
+    System,
+    Own,
+    Live,
+}
+
+fn target(list: &[(u32, u32, i64, String)], own: &HashSet<u32>, name: &str, pid: u32) -> Target {
+    match list.iter().find(|p| p.0 == pid) {
+        Some(p) if p.3.eq_ignore_ascii_case(name) => match pid {
+            0..=4 => Target::System,
+            _ if own.contains(&pid) => Target::Own,
+            _ => Target::Live,
+        },
+        _ => Target::Gone,
+    }
 }
 
 /// The outcome of acting on one process (before it is folded into a `ControlResult`). Gone / mismatched / own
-/// processes are filtered out by `act_on` before `act` runs, so an action only ever reports one of these three.
+/// processes are filtered out by `act_on` before `act` runs; `Gone` is one that exited in between.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Outcome {
     Done,
+    Gone,
     Denied,
     Failed,
 }
@@ -141,16 +182,21 @@ fn act_on(name: &str, pids: &[u32], mut act: impl FnMut(u32) -> Outcome) -> Cont
     };
     let own = procs::descendants(&list, std::process::id());
     for &pid in pids {
-        let Some(p) = list.iter().find(|p| p.0 == pid) else { continue }; // already gone
-        if !p.3.eq_ignore_ascii_case(name) || pid <= 4 {
-            continue; // another program has this pid now (or the idle / System process)
-        }
-        if own.contains(&pid) {
-            r.own += 1;
-            continue;
+        match target(&list, &own, name, pid) {
+            Target::Gone => continue,
+            Target::System => {
+                r.system += 1;
+                continue;
+            }
+            Target::Own => {
+                r.own += 1;
+                continue;
+            }
+            Target::Live => {}
         }
         match act(pid) {
             Outcome::Done => r.done += 1,
+            Outcome::Gone => {}
             Outcome::Denied => r.denied += 1,
             Outcome::Failed => r.failed += 1,
         }
@@ -163,7 +209,7 @@ mod sys {
     use super::*;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::Threading::{
-        GetPriorityClass, GetProcessAffinityMask, OpenProcess, SetPriorityClass, SetProcessAffinityMask,
+        GetExitCodeProcess, GetPriorityClass, GetProcessAffinityMask, OpenProcess, SetPriorityClass, SetProcessAffinityMask,
         PROCESS_CREATION_FLAGS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
     };
 
@@ -174,6 +220,30 @@ mod sys {
     fn open(pid: u32, access: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS) -> Result<HANDLE, bool> {
         // Ok(handle), or Err(denied?) so the caller can tell "access denied" from any other failure.
         unsafe { OpenProcess(access, false, pid).map_err(|e| e.code().0 == E_ACCESS_DENIED) }
+    }
+
+    /// The exit code of a process that is still running.
+    const STILL_ACTIVE: u32 = 259;
+
+    /// Whether the process behind `h` has ended. Windows keeps an ended process in its table (and lets it be opened
+    /// and read) for as long as another program holds a handle to it. Its cores are then "access denied", while a new
+    /// priority is even accepted.
+    fn ended(h: HANDLE) -> bool {
+        let mut code = 0u32;
+        unsafe { GetExitCodeProcess(h, &mut code) }.is_ok() && code != STILL_ACTIVE
+    }
+
+    /// Whatever Windows answered for a process that has in fact ended, it is `Gone`.
+    pub fn settle(pid: u32, outcome: Outcome) -> Outcome {
+        let gone = match open(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
+            Ok(h) => {
+                let e = ended(h);
+                unsafe { let _ = CloseHandle(h); }
+                e
+            }
+            Err(denied) => !denied,
+        };
+        if gone { Outcome::Gone } else { outcome }
     }
 
     pub fn set_priority(pid: u32, class: u32) -> Outcome {
@@ -214,18 +284,22 @@ mod sys {
         outcome
     }
 
-    /// Reads priority and affinity from `pid`; `None` when the process can't be opened for a read.
-    pub fn read_one(pid: u32) -> Option<(Option<String>, u64, u64)> {
-        let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+    /// Reads priority and affinity from `pid`; when it can't be opened, `Err(denied?)`.
+    pub fn read_one(pid: u32) -> Result<Reading, bool> {
+        let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        if ended(h) {
+            unsafe { let _ = CloseHandle(h); }
+            return Err(false);
+        }
         let class = unsafe { GetPriorityClass(h) };
         let (mut proc_mask, mut sys_mask): (usize, usize) = (0, 0);
         let got = unsafe { GetProcessAffinityMask(h, &mut proc_mask, &mut sys_mask) };
         unsafe { let _ = CloseHandle(h); }
         let priority = priority_id(class).map(|s| s.to_string());
         if got.is_err() {
-            return Some((priority, 0, 0));
+            return Ok((priority, 0, 0));
         }
-        Some((priority, proc_mask as u64, sys_mask as u64))
+        Ok((priority, proc_mask as u64, sys_mask as u64))
     }
 
     /// Logical processors available to this machine; used only to tell whether affinity spans processor groups
@@ -245,7 +319,7 @@ pub fn set_priority(name: &str, pids: &[u32], id: &str) -> ControlResult {
     };
     #[cfg(windows)]
     {
-        act_on(name, pids, |pid| sys::set_priority(pid, class))
+        act_on(name, pids, |pid| sys::settle(pid, sys::set_priority(pid, class)))
     }
     #[cfg(not(windows))]
     {
@@ -260,7 +334,7 @@ pub fn set_affinity(name: &str, pids: &[u32], core_indices: &[u32]) -> ControlRe
     let mask = mask_from_cores(core_indices);
     #[cfg(windows)]
     {
-        act_on(name, pids, |pid| sys::set_affinity(pid, mask))
+        act_on(name, pids, |pid| sys::settle(pid, sys::set_affinity(pid, mask)))
     }
     #[cfg(not(windows))]
     {
@@ -269,34 +343,61 @@ pub fn set_affinity(name: &str, pids: &[u32], core_indices: &[u32]) -> ControlRe
     }
 }
 
+/// Priority id, the process' affinity mask and the system's.
+type Reading = (Option<String>, u64, u64);
+
+/// `info` on a given process table: the first process that `read` can open answers for the app; without one, why.
+fn info_of(
+    list: &[(u32, u32, i64, String)],
+    own: &HashSet<u32>,
+    name: &str,
+    pids: &[u32],
+    mut read: impl FnMut(u32) -> Result<Reading, bool>,
+) -> ControlInfo {
+    let (mut denied, mut mine, mut system) = (false, false, false);
+    for &pid in pids {
+        match target(list, own, name, pid) {
+            Target::Gone => {}
+            Target::System => system = true,
+            Target::Own => mine = true,
+            Target::Live => match read(pid) {
+                Ok((priority, mask, system)) => {
+                    return ControlInfo {
+                        priority,
+                        cores: cores(mask, system).into_iter().map(|(index, on)| CoreState { index, on }).collect(),
+                        core_count: core_count(system),
+                        readable: true,
+                        ..Default::default()
+                    };
+                }
+                // not refused: it exited between the table and this read
+                Err(refused) => denied |= refused,
+            },
+        }
+    }
+    let why = match (denied, mine, system) {
+        (true, _, _) => Unreadable::Denied,
+        (_, true, _) => Unreadable::Own,
+        (_, _, true) => Unreadable::System,
+        _ => Unreadable::Gone,
+    };
+    ControlInfo { why: Some(why), ..Default::default() }
+}
+
 /// Current priority and core selection of an app, read from its first process that can be opened.
 pub fn info(name: &str, pids: &[u32]) -> ControlInfo {
     #[cfg(windows)]
     {
-        let mut out = ControlInfo::default();
-        if let Some(list) = procs::list_now() {
-            let own = procs::descendants(&list, std::process::id());
-            for &pid in pids {
-                let Some(p) = list.iter().find(|p| p.0 == pid) else { continue };
-                if !p.3.eq_ignore_ascii_case(name) || pid <= 4 || own.contains(&pid) {
-                    continue;
-                }
-                if let Some((priority, mask, system)) = sys::read_one(pid) {
-                    out.priority = priority;
-                    out.cores = cores(mask, system).into_iter().map(|(index, on)| CoreState { index, on }).collect();
-                    out.core_count = core_count(system);
-                    out.readable = true;
-                    break;
-                }
-            }
-        }
+        let Some(list) = procs::list_now() else { return ControlInfo::default() };
+        let own = procs::descendants(&list, std::process::id());
+        let mut out = info_of(&list, &own, name, pids, sys::read_one);
         let total = sys::logical_count();
         out.multi_group = total > 64 || (out.core_count > 0 && total > out.core_count);
         out
     }
     #[cfg(not(windows))]
     {
-        let _ = (name, pids);
+        let _ = (name, pids, info_of);
         ControlInfo::default()
     }
 }
@@ -380,6 +481,70 @@ mod tests {
         // (list_now reads this machine, so here we just prove it doesn't panic and returns a sane total.)
         let r = set_priority("definitely-not-a-real-process-xyz.exe", &[1234567, 2345678], "normal");
         assert_eq!(r.done, 0);
+    }
+
+    #[test]
+    fn an_app_that_cannot_be_read_says_why() {
+        let list: Vec<(u32, u32, i64, String)> =
+            [(0, "Idle"), (4, "System"), (10, "claude.exe"), (11, "claude.exe"), (12, "sqlservr.exe"), (13, "PulseTray.exe")]
+                .map(|(pid, n)| (pid, 1, 0, n.to_string()))
+                .into();
+        let own = HashSet::from([13]);
+        let ask = |name: &str, pids: &[u32], open: &[u32]| {
+            info_of(&list, &own, name, pids, |pid| match pid {
+                _ if open.contains(&pid) => Ok((Some("normal".into()), 0b01, 0b11)),
+                99 => Err(false),
+                _ => Err(true),
+            })
+        };
+        // One process that can be opened answers for the whole app, also after ones that can't.
+        let i = ask("claude.exe", &[77, 10, 11], &[11]);
+        assert!(i.readable && i.why.is_none());
+        assert_eq!(i.cores, vec![CoreState { index: 0, on: true }, CoreState { index: 1, on: false }]);
+        assert_eq!((i.core_count, i.priority.as_deref()), (2, Some("normal")));
+        // Nothing readable: the reason, and no cores.
+        let why = |name: &str, pids: &[u32]| {
+            let i = ask(name, pids, &[]);
+            assert!(!i.readable && i.cores.is_empty(), "{name}");
+            i.why.unwrap()
+        };
+        assert_eq!(why("sqlservr.exe", &[12]), Unreadable::Denied);
+        assert_eq!(why("PulseTray.exe", &[13]), Unreadable::Own);
+        assert_eq!(why("System", &[4]), Unreadable::System);
+        assert_eq!(why("claude.exe", &[77, 78]), Unreadable::Gone, "every process has exited");
+        assert_eq!(why("claude.exe", &[12]), Unreadable::Gone, "the pid belongs to another program now");
+        assert_eq!(serde_json::to_value(Unreadable::Gone).unwrap(), "gone", "the word the page looks for");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_running_program_of_this_user_can_be_read() {
+        // A real process outside PulseTray's own tree: the one that started this test (cargo, or a shell).
+        let list = procs::list_now().expect("the process table");
+        let me = std::process::id();
+        let parent = list.iter().find(|p| p.0 == me).expect("this test").1;
+        let Some(p) = list.iter().find(|p| p.0 == parent) else { return }; // started detached
+        let i = info(&p.3, &[p.0]);
+        assert!(i.readable, "{}: {:?}", p.3, i.why);
+        assert!(i.core_count > 0 && i.cores.len() == i.core_count as usize && i.cores.iter().any(|c| c.on));
+        assert!(i.priority.is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_ended_process_that_windows_still_lists_counts_as_gone() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = std::process::Command::new("cmd.exe").args(["/c", "exit 0"]).creation_flags(CREATE_NO_WINDOW).spawn().unwrap();
+        c.wait().unwrap(); // `c` keeps its handle, so the ended process stays in the table
+        let pid = c.id();
+        assert_eq!(sys::read_one(pid), Err(false), "nothing to show for it, and not a matter of rights");
+        assert_eq!(sys::settle(pid, sys::set_affinity(pid, 1)), Outcome::Gone);
+        assert_eq!(sys::settle(pid, sys::set_priority(pid, NORMAL)), Outcome::Gone);
+        // One that is running keeps its answer.
+        let me = std::process::id();
+        assert_eq!(sys::settle(me, Outcome::Denied), Outcome::Denied);
+        assert!(sys::read_one(me).is_ok());
     }
 
     #[test]

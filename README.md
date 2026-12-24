@@ -132,7 +132,7 @@ Windows 10 or 11 and the WebView2 runtime are required. The installer sets Pulse
 Prerequisites:
 
 - Windows 10 or 11, the [Tauri prerequisites for Windows](https://v2.tauri.app/start/prerequisites/#windows) (Microsoft C++ Build Tools, WebView2)
-- Rust, stable (the crate uses the 2024 edition, so 1.85 or newer)
+- [Rust](https://rustup.rs) (the toolchain is pinned in `rust-toolchain.toml`; rustup installs it by itself)
 - Node.js 22.18 or newer (the tests rely on Node's built-in TypeScript type stripping, which is on by default from 22.18)
 
 ```powershell
@@ -171,7 +171,7 @@ Every 4 hours PulseTray asks `https://macik.com.tr/api/updates/check` (with the 
 
 - When a newer version exists, the panel and the tray menu show **Update · vX**. It opens the update screen (version, download size, release notes as plain text). **Update** downloads the package (progress bar, **Cancel**), verifies it, restarts quietly into the new version and shows an "updated" notification. Errors appear on the same screen with **Retry**; the old version keeps running.
 - **Install Updates Automatically** (needs the automatic check; on by default) does the download and install in the background, when the panel is closed and no latency test is running. Without a server-provided SHA-256 checksum nothing is installed automatically; the update is only offered.
-- The download must come from `macik.com.tr` over https (redirects are checked hop by hop) and match the server's SHA-256; the file type is recognized by its content (an `.exe`, or a `.zip` containing `pulsetray.exe`).
+- The download must come from `macik.com.tr` over https (redirects are checked hop by hop) and match the server's SHA-256; it is checked to be a complete `.exe` before it is used.
 - If a new version dies at start-up twice, the previous version is restored automatically and that version is not offered again.
 - The server can send a one-line **announcement**. It appears above the panel and is dismissed with the cross. The link in an announcement is only opened if it is an https address on macik.com.tr.
 
@@ -213,7 +213,7 @@ flowchart LR
     sampler --> history["history.rs<br/>chart history"]
     sampler --> alerts["alerts.rs + toast.rs<br/>notifications"]
     lib["lib.rs<br/>windows, tray, commands, events"] --> probes["ping.rs, fps.rs"]
-    updater["updater.rs + updatestate.rs<br/>update check, download, install"]
+    updater["crates/app-kit + app-shell<br/>update check, download, install"]
   end
   subgraph ui ["Svelte UI (src)"]
     panel["panel: routes/+page.svelte"]
@@ -248,6 +248,9 @@ pulsetray/
 │   │   └── update.svelte.ts  caps.svelte.ts  ...
 │   └── app.css  glass.css          the two visual styles
 ├── tests/                          node --test: settings rules, strings, tray menu
+├── crates/
+│   ├── app-kit/                    self-update, unattended install, the command line's JSON Lines, announcements
+│   └── app-shell/                  its Tauri side: the update flow, the start and the end of the process
 └── src-tauri/                      Rust backend and Tauri configuration
     ├── Cargo.toml  Cargo.lock  tauri.conf.json  capabilities/default.json  icons/
     └── src/
@@ -267,8 +270,9 @@ pulsetray/
 | `fps.rs`, `hud.rs`, `fullscreen.rs` | FPS from ETW, the mini gauge window, full-screen detection |
 | `alerts.rs`, `toast.rs` | alert rules and Windows notifications |
 | `apps.rs`, `trayicon.rs`, `batteryreport.rs`, `usage.rs`, `autostart.rs` | app icons and actions, the live tray icon, battery history from `powercfg`, per-day network totals, start at login |
-| `updater.rs`, `updatestate.rs`, `remote_notice.rs` | update check, download, SHA-256 check, install and roll-back; the update state machine; the announcement line |
-| `cli.rs`, `cli_io.rs` | the command line (`--cli`): `snapshot`, `watch`, `processes` on the same sampler; JSON Lines output, options, help, terminal output and Ctrl+C |
+| `shell.rs` | when an update may go in, and what the interface hears about it (check, download, SHA-256 check, install and roll-back are in `crates/app-kit`) |
+| `settle.rs` | an older download's versioned file name becomes `PulseTray.exe` |
+| `cli.rs` | the command line (`--cli`): `snapshot`, `watch`, `processes` on the same sampler (JSON Lines output, options, help and Ctrl+C: `cli_io.rs` in `crates/app-kit`) |
 
 ## Build
 
@@ -278,7 +282,7 @@ npm run tauri build
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\collect-release.ps1
 ```
 
-`tauri build` produces the NSIS installer (`src-tauri\target\release\bundle\nsis\`) and `pulsetray.exe`. `collect-release.ps1` gathers them into `release\` as `PulseTray-Setup-<version>.exe`, `PulseTray-<version>-portable.exe`, `PulseTray-<version>-update.zip` (the self-updater extracts `pulsetray.exe` from this zip) and `SHA256SUMS.txt`.
+`tauri build` produces the NSIS installer (`src-tauri\target\release\bundle\nsis\`) and `pulsetray.exe`. `collect-release.ps1` gathers them into `release\` as `PulseTray-Setup-<version>.exe`, `PulseTray-<version>-portable.exe` and `SHA256SUMS.txt`.
 
 To keep your user name out of the compiled executable (cargo registry paths would otherwise end up in it), set path remapping before building (`RUSTFLAGS` is split at spaces, so for paths with spaces use `CARGO_ENCODED_RUSTFLAGS` instead):
 

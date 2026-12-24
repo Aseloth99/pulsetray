@@ -259,7 +259,7 @@ fn data_dir() -> Option<PathBuf> {
         let p = SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, None).ok()?;
         let s = p.to_string().ok();
         CoTaskMemFree(Some(p.0 as *const _));
-        s.map(|d| PathBuf::from(d).join(crate::tektik::APP_ID))
+        s.map(|d| PathBuf::from(d).join(crate::IDENTIFIER))
     }
 }
 

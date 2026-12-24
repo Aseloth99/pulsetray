@@ -175,7 +175,9 @@ mod tests {
     #[test]
     fn only_a_session_that_really_ends_counts() {
         static HEARD: AtomicU32 = AtomicU32::new(0);
-        imp::set_ended(|| drop(HEARD.fetch_add(1, Ordering::SeqCst)));
+        imp::set_ended(|| {
+            HEARD.fetch_add(1, Ordering::SeqCst);
+        });
         imp::session_message(false);
         assert_eq!(HEARD.load(Ordering::SeqCst), 0, "another program refused the shutdown");
         imp::session_message(true);

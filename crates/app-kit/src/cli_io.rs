@@ -1,6 +1,6 @@
 //! The command line's plumbing (`--cli`, commands in cli.rs): JSON Lines output, argument parsing, exit codes, help.
 //!
-//! Scripts and AI agents run `PulseTray.exe --cli <command> [options]`; no window opens. Every line on stdout is one
+//! Scripts and AI agents run `SampleApp.exe --cli <command> [options]`; no window opens. Every line on stdout is one
 //! JSON object: progress lines `{"event":"progress",...}`, then exactly ONE result line, `{"ok":true,...}` or
 //! `{"ok":false,"error":{"code":"...","message":"..."}}`. Keys are English. Exit code 0 = success, 1 = the job failed,
 //! 2 = wrong command, option or value. `--result FILE` also writes the result to a file (`--out` does the same for a
@@ -110,7 +110,7 @@ impl Fields {
         }
     }
 
-    #[cfg(test)]
+    /// (for tests)
     pub fn keys(&self) -> Vec<&str> {
         self.0.iter().map(|(k, _)| k.as_str()).collect()
     }
@@ -185,8 +185,7 @@ pub trait Output: Sync {
     }
 }
 
-/// For tests: keeps the lines.
-#[cfg(test)]
+/// For tests (the apps' too): keeps the lines.
 #[derive(Default)]
 pub struct Collected {
     lines: Mutex<Vec<String>>,
@@ -194,7 +193,6 @@ pub struct Collected {
     closes_after: Option<usize>,
 }
 
-#[cfg(test)]
 impl Collected {
     pub fn new() -> Self {
         Self::default()
@@ -214,7 +212,6 @@ impl Collected {
     }
 }
 
-#[cfg(test)]
 impl Output for Collected {
     fn line(&self, text: &str) {
         self.lines.lock().unwrap_or_else(|e| e.into_inner()).push(text.to_string());
@@ -621,6 +618,8 @@ pub enum Kind {
     Integer { min: u64, max: u64 },
     /// One of these words (case does not matter).
     Choice(&'static [&'static str]),
+    /// Any text (a name, a path); no default.
+    Text,
 }
 
 #[derive(Debug, Clone)]
@@ -656,6 +655,11 @@ impl Opt {
         Self { name, help, metavar, kind: Kind::Choice(choices), default: Some(json!(default)) }
     }
 
+    /// Free text (a trigger, a path, an id): the command checks it.
+    pub fn text(name: &'static str, metavar: &'static str, help: &'static str) -> Self {
+        Self { name, help, metavar, kind: Kind::Text, default: None }
+    }
+
     /// `--sort-by` -> `sort_by`.
     pub fn key(&self) -> String {
         self.name.trim_start_matches('-').replace('-', "_")
@@ -669,6 +673,7 @@ impl Opt {
         let invalid = |what: String| CliError::usage("invalid_value", format!("Invalid value for {}: {what} (got '{text}')", self.name));
         match &self.kind {
             Kind::Flag => Ok(Value::Bool(true)),
+            Kind::Text => Ok(json!(text)),
             Kind::Choice(choices) => {
                 let word = text.trim().to_lowercase();
                 match choices.iter().find(|c| **c == word) {
@@ -834,7 +839,7 @@ impl Context<'_> {
 pub struct App {
     pub name: &'static str,
     pub version: &'static str,
-    /// How the exe is called in examples ("PulseTray.exe").
+    /// How the exe is called in examples ("SampleApp.exe").
     pub program: &'static str,
     pub description: &'static str,
     pub commands: Vec<Command>,
@@ -1281,7 +1286,7 @@ fn install_panic_hook(out: &'static Stdout) {
                     drop(state);
                     use std::io::Write;
                     let name = std::thread::current().name().unwrap_or("unnamed").to_string();
-                    let _ = writeln!(std::io::stderr(), "PulseTray --cli: helper thread '{name}' stopped ({text}); the command goes on without it.");
+                    let _ = writeln!(std::io::stderr(), "{} --cli: helper thread '{name}' stopped ({text}); the command goes on without it.", crate::app().name);
                     loop {
                         std::thread::park();
                     }
@@ -1491,7 +1496,7 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("pulsetray-cli-io-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kit-cli-io-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

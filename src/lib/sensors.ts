@@ -58,9 +58,6 @@ export function parsePort(text: string): number | null {
   return n >= 1 && n <= 65535 ? n : null;
 }
 
-/** What switching the feature on finds (lhmsetup.rs `Setup`). */
-export type LhmSetup = "reachable" | "legacy" | "service" | "missing";
-
 /**
  * What switching "Sensor Support" on leads to: reading at once (PulseTray's set-up is there, or an LHM answers), or
  * the question first (download and set it up). Nothing is downloaded without that question being answered with yes.

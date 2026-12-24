@@ -27,6 +27,8 @@ export interface ControlInfo {
   coreCount: number;
   multiGroup: boolean;
   readable: boolean;
+  /** Why nothing could be read: the app has closed, Windows refused, PulseTray itself, or a part of Windows. */
+  why: "gone" | "denied" | "own" | "system" | null;
 }
 
 /** The outcome of a priority / affinity action (control.rs ControlResult). */
@@ -35,6 +37,8 @@ export interface ControlResult {
   denied: number;
   failed: number;
   own: number;
+  /** Windows' own System process: nothing can change it. */
+  system: number;
 }
 
 /** The i18n key for a priority id's label: "prioRealtime" for a process already in real-time (shown, never
@@ -44,12 +48,37 @@ export function priorityKey(id: string | null): Key | null {
   return PRIORITIES.find(([p]) => p === id)?.[1] ?? null;
 }
 
+/** Why the app can't be changed at all (shown in place of the choices); null when it can, or nothing is known yet. */
+export function blockedKey(info: ControlInfo | null): Key | null {
+  if (!info || info.readable) return null;
+  switch (info.why) {
+    case "gone":
+      return "ctrlGone";
+    case "denied":
+      return "ctrlDenied";
+    case "own":
+      return "ctrlOwn";
+    case "system":
+      return "ctrlSystem";
+    default:
+      return "ctrlUnavailable";
+  }
+}
+
+/** The same for the core picker, which also needs the list of cores. */
+export function coresBlockedKey(info: ControlInfo | null): Key | null {
+  return blockedKey(info) ?? (info && !info.cores.length ? "ctrlUnavailable" : null);
+}
+
 /** Which message to show after acting, as an i18n key plus whether it is an error. Access-denied (admin needed)
- *  wins over a plain failure; "own" means only PulseTray's own processes were in the selection. */
+ *  wins over a plain failure; "own" means only PulseTray's own processes were in the selection; nothing counted at
+ *  all means the app has closed meanwhile. */
 export function resultKey(r: ControlResult): { key: Key; bad: boolean } {
   if (r.done > 0 && r.denied === 0 && r.failed === 0) return { key: "ctrlDone", bad: false };
   if (r.denied > 0) return { key: "ctrlDenied", bad: true };
   if (r.own > 0 && r.done === 0 && r.failed === 0) return { key: "ctrlOwn", bad: true };
+  if (r.system > 0) return { key: "ctrlSystem", bad: true };
+  if (r.failed === 0) return { key: "ctrlGone", bad: true };
   return { key: "ctrlFailed", bad: true };
 }
 

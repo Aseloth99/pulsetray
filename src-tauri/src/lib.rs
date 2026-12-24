@@ -7,7 +7,6 @@ mod batteryreport;
 mod cli;
 #[cfg(test)]
 mod cli_exe_tests;
-mod cli_io;
 mod control;
 mod cpulimit;
 mod csvlog;
@@ -28,20 +27,23 @@ mod metrics;
 mod pdh;
 mod ping;
 mod pingstate;
+#[cfg(test)]
+mod kit_tests;
 mod procs;
-mod remote_notice;
 mod sensortask;
+mod settle;
+mod shell;
 mod smu;
 mod smuhelper;
-mod tektik;
 mod toast;
 mod trayicon;
-mod updater;
-mod updatestate;
 mod usage;
 mod wifi;
 mod wifiaccess;
 
+// What it shares with the other apps is in crates/app-kit, and what needs Tauri in crates/app-shell.
+use app_kit::{remote_notice, tektik, updatestate, updater};
+use app_shell::{start, update};
 use hardware::Hardware;
 use history::{History, HistoryDto, TopAppsDto};
 use metrics::{Features, Metrics, Sampler};
@@ -75,10 +77,21 @@ const HUD_FOCUS_GUARD_MS: u64 = 700;
 const TRIM_AFTER: Duration = Duration::from_secs(60);
 /// The pointer on the tray icon keeps the web views awake this long (see `warm_up`).
 const WARM_FOR_MS: u64 = 20_000;
-/// When this process started: a clean exit only proves the running version once it has been up for a while.
-static STARTED: OnceLock<Instant> = OnceLock::new();
-/// The app is exiting to install an update: the exe on disk is already the NEW one, so this exit must not "confirm" it.
-static EXITING_FOR_UPDATE: AtomicBool = AtomicBool::new(false);
+const IDENTIFIER: &str = "com.pulsetray.app";
+
+app_kit::app! {
+    name: "PulseTray",
+    version: env!("CARGO_PKG_VERSION"),
+    identifier: IDENTIFIER,
+    folder: IDENTIFIER,
+    // (the id its notifications carry)
+    shortcut_id: IDENTIFIER,
+    env: "PULSETRAY",
+    events: "pt",
+    // (the language setting lives in the page's own storage: the install's boxes follow Windows)
+    language: || "auto".into(),
+    removal_note: shell::removal_note,
+}
 
 /// The right-click menu is a small window of its own (the native Windows menu can't follow the app's look).
 const MENU_LABEL: &str = "traymenu";
@@ -111,13 +124,16 @@ struct AppState {
     lang: Mutex<String>,
     /// Latest announcement from the server (the UI asks for it when it loads and also gets an event).
     notice: Mutex<Option<remote_notice::Notice>>,
-    /// The update on offer and what is happening to it (updatestate.rs): one download at a time, shared by the
+    /// The update on offer and what is happening to it (app-shell's update): one download at a time, shared by the
     /// periodic check, the automatic mode, the update screen and the tray menu.
-    update: updatestate::UpdateState,
-    /// Where the version the user said "Later" to is remembered (updater::DECLINED_FILE in the data folder).
-    declined_file: Option<PathBuf>,
-    /// Started by an update (`--updated <old version>`): the "PulseTray was updated" notification is still to come.
-    updated_from: Mutex<Option<String>>,
+    update: update::Updates,
+    /// The "PulseTray was updated" notification has been asked for.
+    update_announced: AtomicBool,
+    /// What the page has heard about the update (shell.rs).
+    said: shell::LastSaid,
+    /// `%APPDATA%\<identifier>`
+    dir: PathBuf,
+    app: OnceLock<AppHandle>,
     /// Pinned popup: stays open when it loses focus and can be dragged.
     pinned: AtomicBool,
     /// The user dragged the popup to a size of their own (remembered); it then stops auto-fitting the content.
@@ -554,6 +570,7 @@ fn quit_app(app: AppHandle) {
 fn set_language(state: AppStateRef<'_>, lang: String) {
     let tr = lang.to_lowercase().starts_with("tr");
     *state.lang.lock().unwrap() = if tr { "tr".into() } else { "en".into() };
+    app_kit::lang::set_turkish(tr);
 }
 
 // ------------------------------------------------------------------ start at login
@@ -1695,196 +1712,9 @@ fn set_hotkey_enabled(app: AppHandle, enabled: bool) -> bool {
 
 // ------------------------------------------------------------------ self-update
 //
-// Three separate things (updater.rs, updatestate.rs): the periodic check only OFFERS an update (pill in the popup, entry
-// in the tray menu, the update screen); the download starts when the user presses "Update" or, with "Install updates
-// automatically" on, by itself in the background; the install replaces the exe and restarts the app quietly.
-
-/// Installing replaces the running exe and restarts the app, so the automatic mode waits for a quiet moment:
-/// popup closed and no latency test running.
-fn can_install_now(app: &AppHandle, state: &AppState) -> bool {
-    !popup_visible(app) && !state.ping.lock().unwrap().is_running()
-}
-
-/// The UI follows the update through events: `update-offer` (the offer, or null), `update-phase` and `update-progress`.
-fn emit_update_phase(app: &AppHandle) {
-    let state = app.state::<Arc<AppState>>();
-    let _ = app.emit("update-phase", state.update.phase());
-}
-
-fn emit_update_offer(app: &AppHandle) {
-    let state = app.state::<Arc<AppState>>();
-    let _ = app.emit("update-offer", state.update.offer());
-}
-
-#[derive(Serialize, Clone)]
-struct UpdateProgress {
-    done: u64,
-    /// 0 = the size is not known.
-    total: u64,
-}
-
-fn install_and_exit(app: &AppHandle, pkg: &updater::Downloaded) -> Result<(), updater::UpdErr> {
-    eprintln!("[updater] installing {}", pkg.version);
-    // Once the exe is replaced, this exit must not count as proof that the NEW version is healthy.
-    EXITING_FOR_UPDATE.store(true, Ordering::SeqCst);
-    if let Err(e) = updater::install_and_relaunch(pkg, env!("CARGO_PKG_VERSION"), &app.config().identifier) {
-        EXITING_FOR_UPDATE.store(false, Ordering::SeqCst);
-        return Err(e);
-    }
-    app.exit(0);
-    Ok(())
-}
-
-/// An announcement that came with a server reply: validated, remembered and pushed to the UI.
-fn show_notice(app: &AppHandle, state: &AppState, lang: &str, raw: &Option<serde_json::Value>) {
-    let Some(raw) = raw else { return };
-    let reply = serde_json::json!({ "notice": raw });
-    if let Some(notice) = remote_notice::parse_notice(&reply, lang, updater::now_secs() as i64) {
-        *state.notice.lock().unwrap() = Some(notice.clone());
-        let _ = app.emit("notice", &notice);
-    }
-}
-
-/// Does an offer download and install by itself? Only with "Install Updates Automatically" on AND "Check for Updates
-/// Automatically" on (the install is the second half of the check; the boxes are greyed out that way in Settings), or
-/// when the server calls the update mandatory. Never without a checksum to verify against: trusting the transport alone
-/// is not enough for a silent install. And not the version the user said "Later" to (`declined`): that one waits for
-/// the "Update" button, unless it is mandatory.
-fn automatic_install(auto_check: bool, auto_update: bool, mandatory: bool, has_checksum: bool, declined: bool) -> bool {
-    ((auto_check && auto_update && !declined) || mandatory) && has_checksum
-}
-
-/// How often the background check asks the server.
-const UPDATE_CHECK_EVERY: u64 = 4 * 3600;
-/// After a check that failed, the next try comes this much later (not at once, not a whole period later).
-const UPDATE_CHECK_RETRY: u64 = 3600;
-
-/// The periodic background check: due when "Check for Updates Automatically" is on and `UPDATE_CHECK_EVERY` has passed
-/// since the last one.
-fn periodic_check_due(auto_check: bool, last: u64, now: u64) -> bool {
-    auto_check && now.saturating_sub(last) >= UPDATE_CHECK_EVERY
-}
-
-/// What goes into the stamp file after a check: "now" for one that worked, and for a failed one a time that makes the
-/// next check due `UPDATE_CHECK_RETRY` from now.
-fn check_stamp(ok: bool, now: u64) -> u64 {
-    if ok {
-        now
-    } else {
-        now.saturating_sub(UPDATE_CHECK_EVERY - UPDATE_CHECK_RETRY)
-    }
-}
-
-/// The server's answer becomes the offer everybody sees (pill, tray menu, update screen). With the automatic mode on
-/// (or a mandatory update) and a checksum to verify against, the download starts at once in the background and the
-/// install follows at a quiet moment. Returns the offered version (None = up to date).
-fn apply_offer(app: &AppHandle, state: &AppState, offer: Option<updater::Offer>) -> Option<String> {
-    let version = offer.as_ref().map(|o| o.version.clone());
-    // Silent / automatic installs never go without a checksum (see `automatic_install`).
-    // A development build never replaces itself.
-    let automatic = !cfg!(debug_assertions)
-        && offer.as_ref().is_some_and(|o| {
-            automatic_install(
-                state.auto_check.load(Ordering::Relaxed),
-                state.auto_update.load(Ordering::Relaxed),
-                o.mandatory,
-                o.sha256.is_some(),
-                state.update.is_declined(&o.version, o.mandatory),
-            )
-        });
-    if state.update.set_offer(offer) {
-        emit_update_offer(app);
-    }
-    emit_update_phase(app); // a new offer can reset an old error
-    if automatic && state.update.start(false) == updatestate::Start::Spawn {
-        emit_update_phase(app);
-        spawn_update_job(app.clone());
-    }
-    version
-}
-
-/// One check at a time: a manual "Check" during the periodic check would otherwise ask twice at once.
-static UPDATE_CHECK: Mutex<()> = Mutex::new(());
-
-/// Asks the server (nothing is downloaded by this). Returns the offered version, None = up to date.
-fn run_update_check(app: &AppHandle) -> Result<Option<String>, String> {
-    let _one_at_a_time = UPDATE_CHECK.lock().unwrap();
-    let state = app.state::<Arc<AppState>>();
-    let lang = state.lang.lock().unwrap().clone();
-    let checked = updater::check(env!("CARGO_PKG_VERSION"))?;
-    show_notice(app, &state, &lang, &checked.notice);
-    Ok(apply_offer(app, &state, checked.offer))
-}
-
-/// The download of the offer (the part that needs the network and the disk).
-fn fetch_update(
-    app: &AppHandle,
-    state: &AppState,
-    offer: &updater::Offer,
-) -> Result<updater::Downloaded, updater::UpdErr> {
-    // Better to learn that the folder can't take the new exe before anything is downloaded.
-    if let Ok(exe) = std::env::current_exe() {
-        updater::check_writable(&exe)?;
-    }
-    let cancel = state.update.cancel_flag();
-    let mut throttle = updater::Throttle::new(Duration::from_millis(200));
-    updater::download(offer, &cancel, |done, total| {
-        // ~5 reports a second; the last one (100%) always goes out.
-        if (total > 0 && done >= total) || throttle.due(Instant::now()) {
-            let _ = app.emit("update-progress", UpdateProgress { done, total });
-        }
-    })
-}
-
-fn spawn_update_job(app: AppHandle) {
-    std::thread::spawn(move || run_update_job(&app));
-}
-
-/// The worker behind "Update" and the automatic mode: download if there is no package for the offered version yet, then
-/// install at the right moment (at once for the user's press, at a quiet moment for the automatic mode). Only one
-/// runs at a time (`UpdateState::start` decides when to spawn it); the state machine says what to do next.
-fn run_update_job(app: &AppHandle) {
-    use updatestate::{Outcome, Step};
-    let state = app.state::<Arc<AppState>>().inner().clone();
-    loop {
-        match state.update.next_step(can_install_now(app, &state)) {
-            Step::Stop => {
-                state.update.end_job();
-                emit_update_phase(app);
-                return;
-            }
-            Step::Wait => std::thread::sleep(Duration::from_millis(300)),
-            Step::Download => {
-                let Some(offer) = state.update.begin_download() else { continue };
-                emit_update_phase(app);
-                let result = fetch_update(app, &state, &offer);
-                match &result {
-                    Ok(_) | Err(updater::UpdErr::Cancelled) => {}
-                    Err(e) => eprintln!("[updater] {e}"),
-                }
-                let outcome = state.update.finish_download(result);
-                emit_update_phase(app);
-                if matches!(outcome, Outcome::Cancelled | Outcome::Failed) {
-                    return;
-                }
-            }
-            Step::Install => {
-                let Some(pkg) = state.update.begin_install() else { continue };
-                emit_update_phase(app);
-                match install_and_exit(app, &pkg) {
-                    Ok(()) => return, // the app is exiting; never start a second install
-                    Err(e) => {
-                        eprintln!("[updater] {e}");
-                        // The old version keeps running; the update screen shows the error and "Retry".
-                        state.update.install_failed(e.ui());
-                        emit_update_phase(app);
-                        return;
-                    }
-                }
-            }
-        }
-    }
-}
+// app-shell's `update`: the periodic check only OFFERS an update (pill in the popup, entry in the tray menu, the update
+// screen); the download starts when the user presses "Update" or, with "Install updates automatically" on, by itself in
+// the background; the install replaces the exe and restarts the app quietly. What PulseTray says to it is in shell.rs.
 
 /// The update on offer (None = up to date, or nothing asked yet): the popup, Settings and the tray menu read it.
 #[tauri::command]
@@ -1898,54 +1728,6 @@ fn get_update_phase(state: AppStateRef<'_>) -> updatestate::Phase {
     state.update.phase()
 }
 
-/// The update screen's "Update" button: download (or join the download that is already running), then install and
-/// restart the app. Progress and results come as events.
-#[tauri::command]
-fn start_update(app: AppHandle, state: AppStateRef<'_>) -> Result<(), String> {
-    match state.update.start(true) {
-        updatestate::Start::NoOffer => return Err("no_offer".into()),
-        updatestate::Start::Spawn => {
-            emit_update_phase(&app);
-            spawn_update_job(app.clone());
-        }
-        updatestate::Start::Joined => emit_update_phase(&app),
-        // (`Declined` only answers the automatic mode; the button never gets it.)
-        updatestate::Start::Installing | updatestate::Start::Declined => {}
-    }
-    // The button takes an earlier "Later" back.
-    if let Some(file) = &state.declined_file {
-        updater::write_declined(file, None);
-    }
-    Ok(())
-}
-
-/// "Later" on the update screen: the offered version is remembered (also across restarts) and is not installed by
-/// itself any more; a newer version is handled as usual again, and "Update" keeps working. Returns whether a version
-/// was newly put off.
-#[tauri::command]
-fn decline_update(app: AppHandle, state: AppStateRef<'_>) -> bool {
-    let declined = state.update.decline();
-    if let Some(version) = &declined {
-        if let Some(file) = &state.declined_file {
-            updater::write_declined(file, Some(version));
-        }
-        eprintln!("[updater] {version} put off by the user");
-    }
-    // An automatic download that was running for it has been stopped.
-    emit_update_phase(&app);
-    declined.is_some()
-}
-
-/// "Cancel" during the download.
-#[tauri::command]
-fn cancel_update(app: AppHandle, state: AppStateRef<'_>) -> bool {
-    let cancelled = state.update.cancel();
-    if cancelled {
-        emit_update_phase(&app);
-    }
-    cancelled
-}
-
 /// Right after an update the new version tells the user so (the app itself starts hidden in the tray): a Windows
 /// notification. The UI hands over the text in its language. Works once and only for a start that came from an
 /// update (`--updated <old version>`); returns whether it was shown.
@@ -1955,7 +1737,7 @@ async fn announce_update(app: AppHandle, title: String, body: String) -> bool {
         return false;
     }
     let state = app.state::<Arc<AppState>>().inner().clone();
-    if state.updated_from.lock().unwrap().take().is_none() {
+    if state.update.updated_from.is_empty() || state.update_announced.swap(true, Ordering::SeqCst) {
         return false;
     }
     notify_from_ui(app, title, body).await
@@ -1985,76 +1767,6 @@ async fn notify_from_ui(app: AppHandle, title: String, body: String) -> bool {
         }
         Err(_) => false,
     }
-}
-
-/// Manual "check now" from Settings. Returns "up_to_date", "offer:<version>" or "dev".
-#[tauri::command]
-async fn check_update_now(app: AppHandle) -> Result<String, String> {
-    if cfg!(debug_assertions) {
-        return Ok("dev".into());
-    }
-    let offered = tauri::async_runtime::spawn_blocking(move || run_update_check(&app))
-        .await
-        .map_err(|e| e.to_string())??;
-    Ok(match offered {
-        Some(v) => format!("offer:{v}"),
-        None => "up_to_date".into(),
-    })
-}
-
-/// Every four hours (`UPDATE_CHECK_EVERY`; looked at hourly, so a laptop that was asleep catches up), silently, unless
-/// "Check for Updates Automatically" is off. This only asks: what happens to an offer is up to the automatic mode (the setting) or the user.
-fn spawn_update_loop(app: AppHandle, state: Arc<AppState>, dir: Option<PathBuf>) {
-    if cfg!(debug_assertions) {
-        return;
-    }
-    let stamp = dir.map(|d| d.join("update_check.txt"));
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(45));
-        loop {
-            let last = stamp
-                .as_ref()
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .and_then(|t| t.trim().parse::<u64>().ok())
-                .unwrap_or(0);
-            let now = updater::now_secs();
-            if periodic_check_due(state.auto_check.load(Ordering::Relaxed), last, now) {
-                // Success records "now"; a failure retries in about an hour instead of hammering the server.
-                let record = match run_update_check(&app) {
-                    Ok(_) => check_stamp(true, now),
-                    Err(e) => {
-                        eprintln!("[updater] {e}");
-                        check_stamp(false, now)
-                    }
-                };
-                if let Some(p) = &stamp {
-                    let _ = std::fs::write(p, record.to_string());
-                }
-            }
-            std::thread::sleep(Duration::from_secs(3600));
-        }
-    });
-}
-
-/// After an update the new exe is started with `--wait-pid <old pid>`: let the old process finish
-/// exiting first, otherwise the single-instance guard would send our launch to it and quit.
-fn wait_for_previous_instance() {
-    let args: Vec<String> = std::env::args().collect();
-    let Some(pid) = updater::arg_value(&args, "--wait-pid").and_then(|p| p.parse::<u32>().ok()) else {
-        return;
-    };
-    #[cfg(windows)]
-    unsafe {
-        use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
-        // If the process is already gone, OpenProcess fails and there is nothing to wait for.
-        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            WaitForSingleObject(h, 15_000);
-            let _ = CloseHandle(h);
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = pid;
 }
 
 // ------------------------------------------------------------------ tray tooltip
@@ -2148,13 +1860,14 @@ pub fn run() {
     if let Some(code) = tektik::handle() {
         std::process::exit(code);
     }
-    STARTED.get_or_init(Instant::now);
-    wait_for_previous_instance();
+    start::begin();
+    start::wait_for_previous_instance();
     let context = tauri::generate_context!();
     // The first starts after an update are on probation: a new version that keeps dying is rolled back.
     if updater::startup_guard(&context.config().identifier) {
         return;
     }
+
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -2209,12 +1922,12 @@ pub fn run() {
             set_language,
             autostart_get,
             autostart_set,
-            check_update_now,
+            update::check_update_now,
             get_update_offer,
             get_update_phase,
-            start_update,
-            cancel_update,
-            decline_update,
+            update::start_update,
+            update::cancel_update,
+            update::decline_update,
             announce_update,
             hide_popup,
             quit_app,
@@ -2238,21 +1951,22 @@ pub fn run() {
         ])
         .setup(|app| {
             // An old GitHub download still named "PulseTray-1.0.25-portable.exe" (Windows lists startup apps by that name):
-            // it becomes PulseTray.exe once and restarts from there; the start-at-login entry follows (updater.rs).
+            // it becomes PulseTray.exe once and restarts from there; the start-at-login entry follows (settle.rs).
             #[cfg(windows)]
-            if let Some(exe) = updater::settle_at_start(&app.config().identifier) {
+            if let Some(exe) = settle::settle_at_start(&app.config().identifier) {
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                 const DETACHED_PROCESS: u32 = 0x0000_0008;
                 let args: Vec<String> = std::env::args().skip(1).collect();
                 let spawned = std::process::Command::new(&exe)
-                    .args(updater::restart_args(&args, std::process::id()))
+                    .args(settle::restart_args(&args, std::process::id()))
                     .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
                     .spawn();
                 if spawned.is_ok() {
                     std::process::exit(0);
                 }
             }
+            let dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("PulseTray"));
             let state = Arc::new(AppState {
                 latest: Mutex::new(Metrics::default()),
                 hardware: Mutex::new(None),
@@ -2265,13 +1979,12 @@ pub fn run() {
                 auto_check: AtomicBool::new(true),
                 lang: Mutex::new("en".into()),
                 notice: Mutex::new(None),
-                update: updatestate::UpdateState::new(),
-                declined_file: app.path().app_data_dir().ok().map(|d| d.join(updater::DECLINED_FILE)),
-                // `--updated <old version>`: this start comes from an update (the notification is still to be shown).
-                updated_from: Mutex::new(
-                    updater::updated_from(&std::env::args().collect::<Vec<_>>())
-                        .filter(|v| v != env!("CARGO_PKG_VERSION")),
-                ),
+                // (`--updated <old version>`: this start comes from an update, the notification is still to be shown)
+                update: update::Updates::restore(&dir, &dir),
+                update_announced: AtomicBool::new(false),
+                said: Default::default(),
+                dir,
+                app: OnceLock::from(app.handle().clone()),
                 pinned: AtomicBool::new(false),
                 custom_size: AtomicBool::new(false),
                 refit_height: AtomicBool::new(false),
@@ -2303,11 +2016,7 @@ pub fn run() {
                 // one session name per app identifier: a test build must not stop the installed copy's
                 fps: Mutex::new(fps::FpsMeter::new(format!("PulseTray FPS ({})", app.config().identifier))),
             });
-            // A version the user said "Later" to in an earlier run is still not installed by itself.
-            if let Some(file) = &state.declined_file {
-                state.update.set_declined(updater::read_declined(file, env!("CARGO_PKG_VERSION")));
-            }
-            app.manage(state.clone());
+            app_shell::manage(app.handle(), &state);
 
             // The windows are created only now (`"create": false` in tauri.conf.json): a page that loads before the
             // state above is managed would have its start-up commands (popup width, pinned, features...) rejected.
@@ -2458,18 +2167,9 @@ pub fn run() {
             lhmsetup::init(data_dir.clone());
             // A package an earlier run left in %TEMP% (quit while it was waiting or downloading) goes now.
             std::thread::spawn(updater::remove_stale_download);
-            // What the last update left behind (the previous version) is kept until this one has run for a minute;
-            // a file something still holds then (an antivirus scanning it) is tried again for a while.
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_secs(60));
-                for _ in 0..30 {
-                    if updater::confirm_healthy() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_secs(60));
-                }
-            });
-            spawn_update_loop(handle.clone(), state.clone(), data_dir.clone());
+            // What the last update left behind (the previous version) is kept until this one has run for a minute.
+            start::confirm_after_a_minute();
+            update::spawn_loop(&handle);
             spawn_ping_thread(handle.clone(), state.clone());
 
             // Sampler loop: every second while the popup is visible, every 2 s otherwise (the charts' history
@@ -2680,6 +2380,7 @@ pub fn run() {
         .build(context)
         .expect("error while running PulseTray");
 
+    // The last send happens when the app quits (tray menu, Settings, update restart): at most 2 s of waiting.
     app.run(|handle, event| {
         if let tauri::RunEvent::Exit = event {
             // An ETW session outlives the process that started it: stop the FPS one first.
@@ -2687,15 +2388,10 @@ pub fn run() {
                 state.fps.lock().unwrap().close();
             }
             // The next PulseTray takes over after an update; otherwise nothing reads the sensors any more.
-            if !EXITING_FOR_UPDATE.load(Ordering::SeqCst) {
+            if !start::exiting_for_update() {
                 lhmsetup::stop_sensors();
             }
-            // A clean exit after a while proves this version works: what the last update left behind can go.
-            // (Not the exit that installs the next update: by then the exe on disk is already the new one.)
-            let up = STARTED.get().map(|t| t.elapsed()).unwrap_or_default();
-            if updater::healthy_on_exit(up, EXITING_FOR_UPDATE.load(Ordering::SeqCst)) {
-                updater::confirm_healthy();
-            }
+            start::confirm_on_exit();
         }
     });
 }
@@ -2808,53 +2504,6 @@ mod tests {
         for other in ["theme", "theme:", "theme:blue", "show", "hide", "quit", "language:tr", ""] {
             assert_eq!(theme_from_menu_id(other), None, "{other}");
         }
-    }
-
-    #[test]
-    fn the_periodic_check_follows_the_automatic_check_setting() {
-        const EVERY: u64 = 4 * 3600;
-        assert_eq!(UPDATE_CHECK_EVERY, EVERY, "every four hours");
-        assert!(periodic_check_due(true, 0, 5 * EVERY), "never checked: due");
-        assert!(periodic_check_due(true, 1000, 1000 + EVERY), "four hours later");
-        assert!(!periodic_check_due(true, 1000, 1000 + EVERY - 1), "not yet");
-        assert!(!periodic_check_due(true, 5000, 1000), "a clock set back never makes it due");
-        assert!(!periodic_check_due(false, 0, 5 * EVERY), "switched off: never, however long ago");
-    }
-
-    #[test]
-    fn a_failed_check_is_tried_again_in_an_hour_not_at_once() {
-        let now = 1_796_000_000;
-        assert_eq!(check_stamp(true, now), now);
-        let failed = check_stamp(false, now);
-        assert!(!periodic_check_due(true, failed, now), "not in a loop");
-        assert!(!periodic_check_due(true, failed, now + 3599));
-        assert!(periodic_check_due(true, failed, now + 3600), "an hour later");
-        assert_eq!(check_stamp(false, 10), 0, "a clock near zero does not underflow");
-    }
-
-    #[test]
-    fn the_automatic_install_needs_the_check_and_a_checksum() {
-        // (auto_check, auto_update, mandatory, has_checksum, declined)
-        assert!(automatic_install(true, true, false, true, false), "both boxes on");
-        assert!(!automatic_install(true, false, false, true, false), "install box off");
-        assert!(!automatic_install(false, true, false, true, false), "check box off: the install waits for it");
-        assert!(!automatic_install(true, true, false, false, false), "no checksum: only offered");
-        assert!(automatic_install(false, false, true, true, false), "a mandatory update goes on its own");
-        assert!(!automatic_install(false, false, true, false, false), "mandatory but unverifiable: still only offered");
-    }
-
-    #[test]
-    fn a_version_the_user_put_off_is_not_installed_by_itself() {
-        assert!(!automatic_install(true, true, false, true, true), "Later holds this version back");
-        assert!(automatic_install(true, true, true, true, true), "a mandatory update can't be put off");
-        assert!(!automatic_install(true, true, true, false, true), "still never without a checksum");
-        // which version counts as put off is the state machine's business: exactly that one, never a newer one
-        let s = updatestate::UpdateState::new();
-        s.set_declined(Some("1.0.18".into()));
-        let auto = |v: &str, mandatory: bool| automatic_install(true, true, mandatory, true, s.is_declined(v, mandatory));
-        assert!(!auto("1.0.18", false));
-        assert!(auto("1.0.19", false), "the next version installs by itself again");
-        assert!(auto("1.0.18", true));
     }
 
     #[test]

@@ -22,16 +22,18 @@
   import {
     PRIORITIES,
     SORTS,
+    blockedKey,
     coresForApply,
+    coresBlockedKey,
     fallbackSort,
     priorityKey,
     resultKey,
-    toggleCoreIndex,
     visibleSorts,
     type ControlInfo,
     type ControlResult,
     type Sort,
   } from "../proccontrol";
+  import { ProcMenu, type ProcSub } from "../procmenu.svelte";
 
   let {
     m,
@@ -138,28 +140,12 @@
   $effect(() => apps.request(rows));
 
   // ---- right-click menu: open the file location, set priority / CPU cores, end the app (asks once more first)
-  type Sub = "priority" | "cores";
-  type Menu = {
-    name: string;
-    pids: number[];
-    count: number;
-    x: number;
-    y: number;
-    confirm: boolean;
-    msg: string;
-    bad: boolean;
-    /** Which submenu is open (priority or the core picker), or none. */
-    sub: Sub | null;
-    /** The backend's reading, once it arrives (null while loading or when it couldn't be read). */
-    info: ControlInfo | null;
-    /** The cores chosen in the picker (by index); edited locally, applied on "Apply". */
-    sel: number[];
-  };
   const prioLabel = (id: string | null): string => {
     const key = priorityKey(id);
     return key ? tr(key) : "";
   };
-  let menu = $state<Menu | null>(null);
+  const box = new ProcMenu();
+  const menu = $derived(box.cur);
   let menuEl = $state<HTMLElement>();
   let menuW = $state(0);
   let menuH = $state(0);
@@ -175,76 +161,52 @@
   function openMenu(e: MouseEvent, p: Proc) {
     e.preventDefault();
     clearTimeout(closeTimer);
-    const pids = [...p.pids];
-    menu = { name: p.name, pids, count: p.count, x: e.clientX, y: e.clientY, confirm: false, msg: "", bad: false, sub: null, info: null, sel: [] };
-    // Read the current priority / cores so the submenus can show them. The pids array identity survives the
-    // spreads below, so a stale answer for a menu that has since been replaced is dropped.
-    invoke<ControlInfo>("proc_control_info", { name: p.name, pids })
-      .then((info) => {
-        if (menu?.pids === pids) menu = { ...menu, info, sel: info.cores.filter((c) => c.on).map((c) => c.index) };
-      })
-      .catch(() => {});
+    // Read the current priority / cores so the submenus can show them.
+    const { id, name, pids } = box.open(p, e.clientX, e.clientY);
+    invoke<ControlInfo>("proc_control_info", { name, pids })
+      .catch((): ControlInfo => ({ priority: null, cores: [], coreCount: 0, multiGroup: false, readable: false, why: null }))
+      .then((info) => box.answer(id, info));
   }
   function closeMenu() {
     clearTimeout(closeTimer);
-    menu = null;
+    box.close();
   }
   // ---- priority / CPU cores
-  function openSub(sub: Sub) {
+  const openSub = (sub: ProcSub) => box.openSub(sub);
+  const back = () => box.back();
+  /** Shows how an action ended, then closes; nothing when its menu is gone by now. */
+  function finish(id: number, msg: string, bad: boolean) {
+    if (box.say(id, msg, bad)) closeTimer = setTimeout(closeMenu, bad ? 2600 : 1600);
+  }
+  async function act(cmd: "set_proc_priority" | "set_proc_affinity", args: Record<string, unknown>) {
     if (!menu) return;
-    menu = { ...menu, sub, sel: menu.info ? menu.info.cores.filter((c) => c.on).map((c) => c.index) : [] };
-  }
-  function back() {
-    if (menu) menu = { ...menu, sub: null, confirm: false };
-  }
-  function finish(target: Menu, r: ControlResult) {
-    if (menu?.pids !== target.pids) return;
+    const { id, name, pids } = menu;
+    const r = await invoke<ControlResult>(cmd, { name, pids, ...args }).catch(
+      (): ControlResult => ({ done: 0, denied: 0, failed: pids.length, own: 0, system: 0 }),
+    );
     const { key, bad } = resultKey(r);
-    menu = { ...target, sub: null, confirm: false, msg: tr(key), bad };
-    closeTimer = setTimeout(closeMenu, 1600);
+    finish(id, tr(key), bad);
   }
-  async function setPriority(id: string) {
-    if (!menu) return;
-    const target = menu;
-    const r = await invoke<ControlResult>("set_proc_priority", { name: target.name, pids: target.pids, priority: id }).catch(
-      () => ({ done: 0, denied: 0, failed: target.pids.length, own: 0 }),
-    );
-    finish(target, r);
-  }
-  function toggleCore(index: number) {
-    if (!menu) return;
-    menu = { ...menu, sel: toggleCoreIndex(menu.sel, index) };
-  }
-  function allCores() {
-    if (menu) menu = { ...menu, sel: [] }; // an empty selection means "all cores" on the backend
-  }
-  async function applyCores() {
-    if (!menu) return;
-    const target = menu;
-    // A selection of every core is sent as "all cores" (empty): the backend resets to the full mask.
-    const cores = coresForApply(target.sel, target.info?.cores.length ?? 0);
-    const r = await invoke<ControlResult>("set_proc_affinity", { name: target.name, pids: target.pids, cores }).catch(
-      () => ({ done: 0, denied: 0, failed: target.pids.length, own: 0 }),
-    );
-    finish(target, r);
-  }
+  const setPriority = (id: string) => act("set_proc_priority", { priority: id });
+  // A selection of every core is sent as "all cores" (empty): the backend resets to the full mask.
+  const applyCores = () => act("set_proc_affinity", { cores: coresForApply(menu?.sel ?? [], menu?.info?.cores.length ?? 0) });
   async function reveal() {
     if (!menu) return;
-    const ok = await invoke<boolean>("reveal_app", { pids: menu.pids }).catch(() => false);
-    if (ok) closeMenu();
-    else if (menu) menu = { ...menu, msg: tr("appNoPath"), bad: true };
+    const { id, pids } = menu;
+    const ok = await invoke<boolean>("reveal_app", { pids }).catch(() => false);
+    if (!ok) box.update(id, { msg: tr("appNoPath"), bad: true });
+    else if (menu?.id === id) closeMenu();
   }
   async function endTask() {
     if (!menu) return;
     if (!menu.confirm) {
-      menu = { ...menu, confirm: true };
+      box.update(menu.id, { confirm: true });
       return;
     }
-    const target = menu;
-    const r = await invoke<{ ended: number; failed: number; own: number }>("end_app", { name: target.name, pids: target.pids }).catch(
-      () => ({ ended: 0, failed: target.pids.length, own: 0 }),
+    const { id, name, pids } = menu;
+    const r = await invoke<{ ended: number; failed: number; own: number }>("end_app", { name, pids }).catch(
+      () => ({ ended: 0, failed: pids.length, own: 0 }),
     );
-    if (menu !== target && menu?.name !== target.name) return;
     const msg =
       r.ended > 0 && r.failed === 0 && r.own === 0
         ? tr("appEnded")
@@ -253,8 +215,7 @@
           : r.own > 0 && r.failed === 0
             ? tr("appEndOwn")
             : tr("appEndFailed");
-    menu = { ...target, confirm: false, msg, bad: r.ended === 0 };
-    closeTimer = setTimeout(closeMenu, 1600);
+    finish(id, msg, r.ended === 0);
   }
   function onWindowDown(e: PointerEvent) {
     if (menu && menuEl && !menuEl.contains(e.target as Node)) closeMenu();
@@ -372,18 +333,28 @@
         <Icon name="back" size={14} />
         {tr("appPriority")}
       </button>
-      {#each PRIORITIES as [id, key] (id)}
-        <button role="menuitemradio" aria-checked={menu.info?.priority === id} class="pick" onclick={() => setPriority(id)}>
-          <span class="dot" class:on={menu.info?.priority === id}></span>
-          {tr(key)}
-        </button>
-      {/each}
+      {@const blocked = blockedKey(menu.info)}
+      {#if blocked}
+        <p class="msg bad">{tr(blocked)}</p>
+      {:else}
+        {#each PRIORITIES as [id, key] (id)}
+          <button role="menuitemradio" aria-checked={menu.info?.priority === id} class="pick" onclick={() => setPriority(id)}>
+            <span class="dot" class:on={menu.info?.priority === id}></span>
+            {tr(key)}
+          </button>
+        {/each}
+      {/if}
     {:else if menu.sub === "cores"}
       <button role="menuitem" class="back" onclick={back}>
         <Icon name="back" size={14} />
         {tr("appCores")}
       </button>
-      {#if menu.info && menu.info.cores.length}
+      {@const blocked = coresBlockedKey(menu.info)}
+      {#if !menu.info}
+        <p class="msg">{tr("ctrlReading")}</p>
+      {:else if blocked}
+        <p class="msg bad">{tr(blocked)}</p>
+      {:else}
         <div class="cores" role="group">
           {#each menu.info.cores as c (c.index)}
             <button
@@ -392,7 +363,7 @@
               class:on={menu.sel.includes(c.index)}
               aria-pressed={menu.sel.includes(c.index)}
               use:tip={tr("coreNum").replace("{n}", String(c.index))}
-              onclick={() => toggleCore(c.index)}
+              onclick={() => box.toggleCore(c.index)}
             >
               {c.index}
             </button>
@@ -400,11 +371,9 @@
         </div>
         {#if menu.info.multiGroup}<p class="note">{tr("coresGroupNote")}</p>{/if}
         <div class="corebtns">
-          <button type="button" class="ghost" onclick={allCores}>{tr("coresAll")}</button>
-          <button type="button" class="apply" onclick={applyCores}>{tr("coresApply")}</button>
+          <button type="button" class="ghost" onclick={() => box.allCores()}>{tr("coresAll")}</button>
+          <button type="button" class="apply" disabled={!menu.sel.length} onclick={applyCores}>{tr("coresApply")}</button>
         </div>
-      {:else}
-        <p class="msg bad">{tr("ctrlUnavailable")}</p>
       {/if}
     {:else}
       <button role="menuitem" disabled={apps.info[menu.name] != null && !apps.info[menu.name].path} onclick={reveal}>
@@ -704,5 +673,9 @@
   .corebtns .apply {
     color: var(--text);
     box-shadow: var(--raised-sm);
+  }
+  .corebtns button:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
 </style>

@@ -1,13 +1,13 @@
 //! `PulseTray.exe --cli <command>`: this PC's numbers for scripts and AI agents, without a window (the output
-//! contract is in cli_io.rs).
+//! contract is in app-kit's cli_io.rs).
 //!
 //! `run()` hands over to `from_env` before anything else, so a command line run never reaches Tauri: no window, no
 //! web view, no tray icon, no single-instance hand-over to a PulseTray that is already open (it is not contacted at
-//! all), no unattended install (tektik.rs), no update check, no autostart, no toasts. Sensor support
+//! all), no unattended install (app-kit's tektik), no update check, no autostart, no toasts. Sensor support
 //! (LibreHardwareMonitor, its SYSTEM task, PawnIO) is never started. Nothing is written: the sampler runs without a
 //! data folder (`Sampler::for_cli`). The measuring itself is the app's own (metrics.rs).
 
-use crate::cli_io::{self, App, CliError, Command, Context, Fields, Opt};
+use app_kit::cli_io::{self, App, CliError, Command, Context, Fields, Opt};
 use crate::hardware::{self, Hardware};
 use crate::metrics::{Features, Metrics, ProcInfo, Sampler};
 use serde_json::{Value, json};
@@ -831,7 +831,7 @@ impl Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli_io::{Collected, Interrupts, RunState};
+    use app_kit::cli_io::{Collected, Interrupts, RunState};
     use crate::diskhealth::{DiskHealth, NvmeHealth};
     use crate::hardware::DriveStatic;
     use crate::metrics::{Battery, DiskInfo, GpuNow};
@@ -903,13 +903,13 @@ mod tests {
         assert!(body[cli_at..].lines().nth(1).unwrap().trim() == "std::process::exit(code);");
     }
 
-    /// A source check of cli.rs and cli_io.rs only (outside their tests): neither names Tauri, the tray, the install,
-    /// update, toast or sensor-support modules, a process start, a registry write or a network call. The sampler they
+    /// A source check of cli.rs only (outside its tests; the shared cli_io.rs has its own): it names neither Tauri, the tray, the install,
+    /// update, toast nor sensor-support modules, a process start, a registry write or a network call. The sampler they
     /// call (metrics.rs) is the app's own and not covered here; that a run makes no window, loads no WebView2 and
     /// starts no process is checked on the built exe (cli_exe_tests.rs).
     #[test]
     fn the_cli_sources_name_no_window_tray_install_update_sensor_support_registry_or_network_code() {
-        for (file, source) in [("cli.rs", include_str!("cli.rs")), ("cli_io.rs", include_str!("cli_io.rs"))] {
+        for (file, source) in [("cli.rs", include_str!("cli.rs"))] {
             let code = source.split("\n#[cfg(test)]\nmod tests").next().unwrap();
             assert!(code.len() < source.len(), "{file}: the tests module was found");
             for forbidden in [

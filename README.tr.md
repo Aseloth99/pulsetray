@@ -132,7 +132,7 @@ Windows 10 ya da 11 ve WebView2 çalışma zamanı gerekir. Kurulum dosyası Pul
 Gerekenler:
 
 - Windows 10 ya da 11, [Windows için Tauri önkoşulları](https://v2.tauri.app/start/prerequisites/#windows) (Microsoft C++ Build Tools, WebView2)
-- Rust, kararlı sürüm (kasa 2024 sürümünü kullanır, yani 1.85 ya da yenisi)
+- [Rust](https://rustup.rs) (araç zinciri `rust-toolchain.toml` içinde sabittir; rustup onu kendisi kurar)
 - Node.js 22.18 ya da yenisi (testler Node'un yerleşik TypeScript tür temizlemesine dayanır, 22.18'den itibaren varsayılan olarak açıktır)
 
 ```powershell
@@ -171,7 +171,7 @@ Ayarlar bölümleri: **Görünüm** (tema, tasarım, dil, tepsi simgesi), **Mod�
 
 - Yeni sürüm varsa panelde ve tepsi menüsünde **Güncelle · vX** çıkar. Tıklayınca güncelleme ekranı açılır (sürüm, indirme boyutu, sürüm notları düz metin olarak). **Güncelle**'ye basınca paket indirilir (ilerleme çubuğu ve **İptal** ile), doğrulanır, uygulama sessizce yeni sürümle yeniden başlar ve "güncellendi" bildirimi gelir. Hata olursa aynı ekranda gösterilir ve **Tekrar Dene** çıkar; eski sürüm çalışmaya devam eder.
 - **Güncellemeleri Otomatik Kur** (otomatik kontrol açıkken kullanılabilir, varsayılan açık) indirme ve kurulumu arka planda yapar; panel kapalıyken ve gecikme testi çalışmıyorken kurulur. Sunucu SHA-256 sağlama toplamı vermediyse otomatik kurulum yapılmaz, güncelleme yalnızca sunulur.
-- İndirme, https üzerinden `macik.com.tr` adresinden gelmeli ve sunucunun SHA-256 değeriyle eşleşmelidir (yönlendirmeler adım adım denetlenir); dosya türü içeriğine göre tanınır: doğrudan `.exe` ya da içinde `pulsetray.exe` olan `.zip`.
+- İndirme, https üzerinden `macik.com.tr` adresinden gelmeli ve sunucunun SHA-256 değeriyle eşleşmelidir (yönlendirmeler adım adım denetlenir); kullanılmadan önce eksiksiz bir `.exe` olduğu denetlenir.
 - Yeni sürüm açılışta iki kez ölürse önceki sürüm otomatik geri gelir ve o sürüm bir daha sunulmaz.
 - Sunucu tek satırlık bir **duyuru** gönderebilir. Panelin üstünde çıkar ve ✕ ile kapatılır. Duyurudaki bağlantı yalnızca macik.com.tr üzerindeki bir https adresiyse açılır.
 
@@ -213,7 +213,7 @@ flowchart LR
     sampler --> history["history.rs<br/>grafik geçmişi"]
     sampler --> alerts["alerts.rs + toast.rs<br/>bildirimler"]
     lib["lib.rs<br/>pencereler, tepsi, komutlar, olaylar"] --> probes["ping.rs, fps.rs"]
-    updater["updater.rs + updatestate.rs<br/>denetim, indirme, kurulum"]
+    updater["crates/app-kit + app-shell<br/>denetim, indirme, kurulum"]
   end
   subgraph ui ["Svelte arayüzü (src)"]
     panel["panel: routes/+page.svelte"]
@@ -248,6 +248,9 @@ pulsetray/
 │   │   └── update.svelte.ts  caps.svelte.ts  ...
 │   └── app.css  glass.css          iki görsel tasarım
 ├── tests/                          node --test: ayar kuralları, metinler, tepsi menüsü
+├── crates/
+│   ├── app-kit/                    kendini güncelleme, katılımsız kurulum, komut satırının JSON Lines çıktısı, duyurular
+│   └── app-shell/                  bunun Tauri tarafı: güncelleme akışı, sürecin başı ve sonu
 └── src-tauri/                      Rust arka ucu ve Tauri yapılandırması
     ├── Cargo.toml  Cargo.lock  tauri.conf.json  capabilities/default.json  icons/
     └── src/
@@ -267,8 +270,9 @@ pulsetray/
 | `fps.rs`, `hud.rs`, `fullscreen.rs` | ETW'den FPS, mini gösterge penceresi, tam ekran algılama |
 | `alerts.rs`, `toast.rs` | uyarı kuralları ve Windows bildirimleri |
 | `apps.rs`, `trayicon.rs`, `batteryreport.rs`, `usage.rs`, `autostart.rs` | uygulama simgeleri ve eylemleri, canlı tepsi simgesi, `powercfg`'den pil geçmişi, günlük ağ toplamları, açılışta başlatma |
-| `updater.rs`, `updatestate.rs`, `remote_notice.rs` | güncelleme denetimi, indirme, SHA-256 doğrulaması, kurulum ve geri alma; güncelleme durum makinesi; duyuru satırı |
-| `cli.rs`, `cli_io.rs` | komut satırı (`--cli`): aynı ölçüm koduyla `snapshot`, `watch`, `processes`; JSON Lines çıktı, seçenekler, yardım, terminal çıktısı ve Ctrl+C |
+| `shell.rs` | güncellemenin ne zaman kurulabileceği ve arayüzün bundan ne duyduğu (denetim, indirme, SHA-256 doğrulaması, kurulum ve geri alma `crates/app-kit` içinde) |
+| `settle.rs` | eski bir indirmenin sürüm numaralı dosya adını `PulseTray.exe` yapar |
+| `cli.rs` | komut satırı (`--cli`): aynı ölçüm koduyla `snapshot`, `watch`, `processes` (JSON Lines çıktı, seçenekler, yardım ve Ctrl+C: `crates/app-kit` içindeki `cli_io.rs`) |
 
 ## Derleme
 
@@ -278,7 +282,7 @@ npm run tauri build
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\collect-release.ps1
 ```
 
-`tauri build`, NSIS kurulum dosyasını (`src-tauri\target\release\bundle\nsis\`) ve `pulsetray.exe`'yi üretir. `collect-release.ps1` bunları `release\` klasörüne `PulseTray-Setup-<sürüm>.exe`, `PulseTray-<sürüm>-portable.exe`, `PulseTray-<sürüm>-update.zip` (kendi kendini güncelleyen kısım `pulsetray.exe`'yi bu zip'ten çıkarır) ve `SHA256SUMS.txt` olarak toplar.
+`tauri build`, NSIS kurulum dosyasını (`src-tauri\target\release\bundle\nsis\`) ve `pulsetray.exe`'yi üretir. `collect-release.ps1` bunları `release\` klasörüne `PulseTray-Setup-<sürüm>.exe`, `PulseTray-<sürüm>-portable.exe` ve `SHA256SUMS.txt` olarak toplar.
 
 Kullanıcı adınızın derlenen exe'ye girmemesi için (aksi halde cargo kayıt defteri yolları içine girer) derlemeden önce yol maskelemeyi ayarlayın (`RUSTFLAGS` boşluklardan bölünür; boşluklu yollarda onun yerine `CARGO_ENCODED_RUSTFLAGS` kullanın):
 

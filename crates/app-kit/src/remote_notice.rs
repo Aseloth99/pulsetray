@@ -1,8 +1,8 @@
-//! macik.com.tr: the remote announcement line.
-//!
-//! It rides on the update check (same request, no extra connection):
-//!   GET /api/updates/check?appName=..&currentVersion=..
-//!   reply may carry  "notice": { id, text | {tr,en}, url?, level?, expires? }
+//! The announcement line of macik.com.tr (the "notice" bar of the main window). It rides on the update check
+//! (updater.rs keeps the reply's `notice`):
+//!   "notice": { id, text | {tr,en}, url?, level?, expires? }
+//! Only plain text is shown (control and bidi characters become spaces, at most 240 characters), a link only when it
+//! is https on macik.com.tr, nothing once it expired. "✕" remembers the id (`dismissed_notice`).
 
 use serde::Serialize;
 use serde_json::Value;
@@ -87,20 +87,19 @@ pub fn parse_expiry(s: &str) -> Option<i64> {
     Some(days_from_civil(y, m, d) * 86_400 + secs - offset)
 }
 
-/// Validates the `notice` field of the reply. Anything invalid, empty or expired yields None, so
+/// Validates the reply's `notice`. Anything invalid, empty or expired yields None, so
 /// nothing is shown.
-pub fn parse_notice(reply: &Value, lang: &str, now_unix: i64) -> Option<Notice> {
-    let raw = reply.get("notice")?.as_object()?;
+pub fn parse_notice(notice: &Value, lang: &str, now_unix: i64) -> Option<Notice> {
+    let raw = notice.as_object()?;
     let id = clean(raw.get("id")?.as_str()?, MAX_ID);
     let text = pick(raw.get("text")?, lang);
     if id.is_empty() || text.is_empty() {
         return None;
     }
-    if let Some(exp) = raw.get("expires").and_then(Value::as_str).filter(|e| !e.trim().is_empty()) {
-        if parse_expiry(exp).is_none_or(|t| t <= now_unix) {
+    if let Some(exp) = raw.get("expires").and_then(Value::as_str).filter(|e| !e.trim().is_empty())
+        && parse_expiry(exp).is_none_or(|t| t <= now_unix) {
             return None;
         }
-    }
     let url = raw
         .get("url")
         .and_then(Value::as_str)
@@ -124,7 +123,7 @@ mod tests {
         for (k, v) in over.as_object().unwrap() {
             n[k] = v.clone();
         }
-        json!({"updateAvailable": false, "notice": n})
+        n
     }
 
     #[test]
@@ -148,7 +147,7 @@ mod tests {
 
     #[test]
     fn nothing_shown_without_a_valid_notice() {
-        for r in [json!({}), json!({"notice": null}), json!({"notice": "x"}), reply(json!({"id": ""})), reply(json!({"text": {}})), reply(json!({"text": "  "}))] {
+        for r in [json!({}), json!(null), json!("x"), reply(json!({"id": ""})), reply(json!({"text": {}})), reply(json!({"text": "  "}))] {
             assert!(parse_notice(&r, "tr", NOW).is_none());
         }
     }
@@ -182,4 +181,5 @@ mod tests {
         assert_eq!(parse_notice(&reply(json!({"level": "warn"})), "tr", NOW).unwrap().level, "warn");
         assert_eq!(parse_notice(&reply(json!({"level": "red"})), "tr", NOW).unwrap().level, "info");
     }
+
 }

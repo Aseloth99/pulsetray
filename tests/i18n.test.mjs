@@ -94,7 +94,7 @@ test("a notification is titled with what happened, not with the app's name", () 
 
 test("no exclamation marks, and an ellipsis only where something is in progress or a list goes on", () => {
   // (PulseTray has no command that opens a file picker or asks for input, so no label ends in an ellipsis.)
-  const progress = ["waiting", "checking", "updateDownloading", "updateInstalling", "batHistLoading", "lhmInstalling", "lhmRemoving", "lhmWaiting", "pingHint", "dataReading", "dataAppsLoading", "dg_measuring"];
+  const progress = ["waiting", "checking", "updateDownloading", "updateInstalling", "batHistLoading", "lhmInstalling", "lhmRemoving", "lhmWaiting", "pingHint", "dataReading", "dataAppsLoading", "dg_measuring", "ctrlReading"];
   for (const [lang, d] of [["en", en], ["tr", tr]]) {
     for (const [k, v] of Object.entries(d)) {
       assert.ok(!v.includes("!"), `${lang}.${k}: ${v}`);
@@ -113,12 +113,8 @@ test("Later on the update screen puts the version off; the back arrow and Esc on
   assert.match(page, /aria-label=\{tr\("back"\)\} onclick=\{leaveUpdate\}/);
   const store = read("src/lib/update.svelte.ts");
   assert.match(store, /later\(\) \{\s*if \(!this\.offer\) return;[\s\S]*invoke\("decline_update"\)/);
-  // the backend: remembered in a file and skipped by the automatic install (the rules are tested in Rust)
-  const rust = read("src-tauri/src/lib.rs");
-  assert.match(rust, /fn decline_update\(/);
-  assert.match(rust, /\n {12}decline_update,\n/, "registered as a command");
-  assert.match(rust, /updater::write_declined\(file, Some\(version\)\)/);
-  assert.match(rust, /state\.update\.is_declined\(&o\.version, o\.mandatory\)/);
+  // the backend's side (remembered in a file, skipped by the automatic install) is app-shell's, tested in Rust
+  assert.match(read("src-tauri/src/lib.rs"), /\n {12}update::decline_update,\n/, "registered as a command");
 });
 
 /** Words that start with a letter (placeholders like {n}, brackets and numbers are not words). */

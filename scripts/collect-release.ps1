@@ -20,13 +20,6 @@ New-Item -ItemType Directory -Path $rel | Out-Null
 Copy-Item $setup (Join-Path $rel "PulseTray-Setup-$ver.exe")
 Copy-Item $exe (Join-Path $rel "PulseTray-$ver-portable.exe")
 
-# The self-updater extracts "pulsetray.exe" from this zip, so the entry must have exactly that name.
-$stage = Join-Path ([System.IO.Path]::GetTempPath()) "pulsetray-zip-$([guid]::NewGuid().ToString('N'))"
-New-Item -ItemType Directory -Path $stage | Out-Null
-Copy-Item $exe (Join-Path $stage 'pulsetray.exe')
-Compress-Archive -Path (Join-Path $stage 'pulsetray.exe') -DestinationPath (Join-Path $rel "PulseTray-$ver-update.zip") -CompressionLevel Optimal
-Remove-Item $stage -Recurse -Force
-
 $lines = Get-ChildItem $rel -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | ForEach-Object {
     $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
     "{0}  {1}" -f $h, $_.Name
