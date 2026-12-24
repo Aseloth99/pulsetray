@@ -12,6 +12,7 @@ mod control;
 mod cpulimit;
 mod csvlog;
 mod datausage;
+mod diagnose;
 mod diskhealth;
 mod extsensors;
 mod fps;
@@ -29,6 +30,7 @@ mod ping;
 mod pingstate;
 mod procs;
 mod remote_notice;
+mod sensortask;
 mod smu;
 mod smuhelper;
 mod tektik;
@@ -470,6 +472,70 @@ fn open_location_settings() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let r = unsafe { ShellExecuteW(None, w!("open"), w!("ms-settings:privacy-location"), None, None, SW_SHOWNORMAL) };
     r.0 as isize > 32
+}
+
+/// The pages of Windows' Settings that "Why Is It Slow?" offers. A fixed list: the page only names one of them.
+fn windows_page(page: &str) -> Option<windows::core::PCWSTR> {
+    use windows::core::w;
+    Some(match page {
+        "storage" => w!("ms-settings:storagesense"),
+        "power" => w!("ms-settings:powersleep"),
+        "update" => w!("ms-settings:windowsupdate"),
+        _ => return None,
+    })
+}
+
+#[tauri::command]
+fn open_windows_page(page: String) -> bool {
+    use windows::core::w;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let Some(uri) = windows_page(&page) else { return false };
+    let r = unsafe { ShellExecuteW(None, w!("open"), uri, None, None, SW_SHOWNORMAL) };
+    r.0 as isize > 32
+}
+
+/// The measurement in progress: a new one, or leaving the page, ends the one before.
+static DIAGNOSE_RUN: AtomicU64 = AtomicU64::new(0);
+
+/// "Why Is It Slow?": measures for a few seconds and says what holds the PC back (diagnose.rs). "stopped" when another
+/// measurement took over or the page was left.
+#[tauri::command]
+async fn diagnose(app: AppHandle, seconds: u32) -> Result<diagnose::Report, String> {
+    let run = DIAGNOSE_RUN.fetch_add(1, Ordering::SeqCst) + 1;
+    let state = app.state::<Arc<AppState>>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let hardware = || state.hardware.lock().unwrap().clone();
+        diagnose::run(seconds.clamp(1, 60), hardware, |wait| {
+            let until = Instant::now() + wait;
+            while DIAGNOSE_RUN.load(Ordering::SeqCst) == run {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return true;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(100)));
+            }
+            false
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| "stopped".to_string())
+}
+
+#[tauri::command]
+fn diagnose_stop() {
+    DIAGNOSE_RUN.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The measurement ended while the popup was closed: a Windows notification with the result (the UI hands over the text
+/// in its language); a click on it opens the popup, which then shows it.
+#[tauri::command]
+async fn diagnose_done(app: AppHandle, title: String, body: String) -> bool {
+    if popup_visible(&app) {
+        return false;
+    }
+    notify_from_ui(app, title, body).await
 }
 
 #[tauri::command]
@@ -1398,6 +1464,11 @@ fn tray_menu_action(app: AppHandle, window: WebviewWindow, id: String) {
             show_popup(&app, None);
             let _ = app.emit("open-settings", ());
         }
+        // "Why Is It Slow?": the popup opens on that page and starts measuring.
+        "diagnose" => {
+            show_popup(&app, None);
+            let _ = app.emit("open-diagnose", ());
+        }
         // "Update · vX": the popup opens on the update screen (version, notes, the Update button). Nothing is
         // installed by the click itself.
         "update" => {
@@ -1880,13 +1951,21 @@ fn cancel_update(app: AppHandle, state: AppStateRef<'_>) -> bool {
 /// update (`--updated <old version>`); returns whether it was shown.
 #[tauri::command]
 async fn announce_update(app: AppHandle, title: String, body: String) -> bool {
-    let clip = |s: String, n: usize| s.trim().chars().take(n).collect::<String>();
-    let (title, body) = (clip(title, 100), clip(body, 250));
-    if title.is_empty() || body.is_empty() {
+    if title.trim().is_empty() || body.trim().is_empty() {
         return false;
     }
     let state = app.state::<Arc<AppState>>().inner().clone();
     if state.updated_from.lock().unwrap().take().is_none() {
+        return false;
+    }
+    notify_from_ui(app, title, body).await
+}
+
+/// A Windows notification with a text the UI wrote; a click on it opens the popup. Returns whether it was shown.
+async fn notify_from_ui(app: AppHandle, title: String, body: String) -> bool {
+    let clip = |s: String, n: usize| s.trim().chars().take(n).collect::<String>();
+    let (title, body) = (clip(title, 100), clip(body, 250));
+    if title.is_empty() || body.is_empty() {
         return false;
     }
     let data_dir = app.path().app_data_dir().ok();
@@ -1901,7 +1980,7 @@ async fn announce_update(app: AppHandle, title: String, body: String) -> bool {
     match shown {
         Ok(Ok(())) => true,
         Ok(Err(e)) => {
-            eprintln!("[updater] notification: {e}");
+            eprintln!("[notification] {e}");
             false
         }
         Err(_) => false,
@@ -2071,12 +2150,11 @@ pub fn run() {
     }
     STARTED.get_or_init(Instant::now);
     wait_for_previous_instance();
+    let context = tauri::generate_context!();
     // The first starts after an update are on probation: a new version that keeps dying is rolled back.
-    if updater::startup_guard() {
+    if updater::startup_guard(&context.config().identifier) {
         return;
     }
-
-    let context = tauri::generate_context!();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -2097,6 +2175,10 @@ pub fn run() {
             get_hardware,
             top_apps_at,
             battery_history,
+            diagnose,
+            diagnose_stop,
+            diagnose_done,
+            open_windows_page,
             data_usage_days,
             data_usage_apps,
             set_csv_log,
@@ -2397,6 +2479,7 @@ pub fn run() {
             std::thread::spawn(move || {
                 let mut sampler = Sampler::new(data_dir);
                 let mut alert_engine = alerts::Engine::new(alert_dir.clone());
+                alert_engine.has_window = Some(diagnose::has_window);
                 let mut toaster = toast::Toaster::new(&toast::app_id(&handle), alert_dir);
                 // Alerts that came up while a game / full-screen video was in front: sent when it is gone.
                 let mut held: Vec<alerts::Alert> = Vec::new();
@@ -2602,6 +2685,10 @@ pub fn run() {
             // An ETW session outlives the process that started it: stop the FPS one first.
             if let Some(state) = handle.try_state::<Arc<AppState>>() {
                 state.fps.lock().unwrap().close();
+            }
+            // The next PulseTray takes over after an update; otherwise nothing reads the sensors any more.
+            if !EXITING_FOR_UPDATE.load(Ordering::SeqCst) {
+                lhmsetup::stop_sensors();
             }
             // A clean exit after a while proves this version works: what the last update left behind can go.
             // (Not the exit that installs the next update: by then the exe on disk is already the new one.)

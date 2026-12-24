@@ -7,10 +7,14 @@
   import { settings } from "./settings.svelte";
   import { sensorRequest } from "./sensorrequest.svelte";
 
-  let { kind }: { kind: "install" | "migrate" } = $props();
+  let { kind }: { kind: "install" | "migrate" | "update" } = $props();
+
+  const label = { install: "lhmInstallBtn", migrate: "lhmMigrate", update: "lhmUpdateBtn" } as const;
+  const why = { install: "lhmOfferText", migrate: "lhmMigrateOfferText", update: "lhmAwakeOfferText" } as const;
 
   function hide() {
     if (kind === "install") settings.sensorOfferHidden = true;
+    else if (kind === "update") settings.sensorAwakeHidden = true;
     else settings.sensorMigrateHidden = true;
     settings.save();
   }
@@ -20,8 +24,8 @@
 <div class="offer" data-nocopy>
   <span class="ic"><Icon name="sensors" size={14} /></span>
   <div class="txt">
-    <button class="go" onclick={() => sensorRequest.open(kind)}>{tr(kind === "install" ? "lhmInstallBtn" : "lhmMigrate")}</button>
-    <span class="sub">{tr(kind === "install" ? "lhmOfferText" : "lhmMigrateOfferText")}</span>
+    <button class="go" onclick={() => sensorRequest.open(kind)}>{tr(label[kind])}</button>
+    <span class="sub">{tr(why[kind])}</span>
   </div>
   <button class="x" aria-label={tr("lhmOfferHide")} use:tip={tr("lhmOfferHide")} onclick={hide}>
     <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>

@@ -152,6 +152,7 @@ interface Stored {
   sensorOfferHidden: boolean;
   /** The CPU tile's "Switch to Invisible Mode" offer was dismissed. */
   sensorMigrateHidden: boolean;
+  sensorAwakeHidden: boolean;
 }
 
 /** Settings > Alerts: Windows notifications, every one off until the user turns it on. */
@@ -232,6 +233,7 @@ function defaults(): Stored {
     lhmPort: LHM_DEFAULT_PORT,
     sensorOfferHidden: false,
     sensorMigrateHidden: false,
+    sensorAwakeHidden: false,
   };
 }
 
@@ -285,6 +287,7 @@ function load(): Stored {
       lhmPort: cleanPort(raw.lhmPort),
       sensorOfferHidden: raw.sensorOfferHidden === true,
       sensorMigrateHidden: raw.sensorMigrateHidden === true,
+      sensorAwakeHidden: raw.sensorAwakeHidden === true,
     };
   } catch {
     return base;
@@ -321,6 +324,8 @@ class Settings {
   lhmPort = $state(LHM_DEFAULT_PORT);
   sensorOfferHidden = $state(false);
   sensorMigrateHidden = $state(false);
+  /** ... and the one that lets a laptop's graphics card sleep again. */
+  sensorAwakeHidden = $state(false);
 
   /** The language in use: the choice, with "auto" resolved to the system language. */
   get lang(): Lang {
@@ -365,6 +370,7 @@ class Settings {
     this.lhmPort = s.lhmPort;
     this.sensorOfferHidden = s.sensorOfferHidden;
     this.sensorMigrateHidden = s.sensorMigrateHidden;
+    this.sensorAwakeHidden = s.sensorAwakeHidden;
   }
 
   setAlerts(change: Partial<AlertSettings>) {
@@ -417,6 +423,7 @@ class Settings {
           lhmPort: this.lhmPort,
           sensorOfferHidden: this.sensorOfferHidden,
           sensorMigrateHidden: this.sensorMigrateHidden,
+          sensorAwakeHidden: this.sensorAwakeHidden,
         }),
       );
     } catch {

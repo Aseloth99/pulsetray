@@ -1,6 +1,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 //! Sensor Support's SMU helper: `PulseTraySensors.exe --sensor-smu`, a copy of PulseTray that Sensor Support's
-//! set-up puts next to LibreHardwareMonitor in `%ProgramFiles%\PulseTray Sensors` and starts at boot as SYSTEM
+//! set-up puts next to LibreHardwareMonitor in `%ProgramFiles%\PulseTray Sensors` and starts as SYSTEM
 //! with a scheduled task of its own (lhmsetup.rs). It reads an AMD Ryzen's PM table and passes the few entries
 //! PulseTray needs on, unchanged, in a shared-memory section (smu.rs `FIELDS`); PulseTray itself decides what the
 //! numbers mean.

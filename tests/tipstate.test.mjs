@@ -62,3 +62,52 @@ test("tooltip: show and hide still work outside an update", async () => {
   tooltip.hide();
   assert.equal(tooltip.open, false);
 });
+
+/** A stand-in for an element with `use:tip`: only what the action touches. */
+function fakeNode() {
+  const on = new Map();
+  return {
+    on,
+    addEventListener: (type, f) => on.set(type, f),
+    removeEventListener: (type) => on.delete(type),
+    getBoundingClientRect: () => rect,
+  };
+}
+
+test("tooltip: a row removed elsewhere (Apps list changes) does not close the tooltip another row is showing", async () => {
+  const { tooltip, tip } = await loadTooltip();
+  const disk = fakeNode();
+  const app = fakeNode();
+  const diskTip = tip(disk, "Samsung SSD");
+  const appTip = tip(app, "chrome.exe");
+  tooltip.show("Samsung SSD", rect, false, disk); // what the disk row's hover timer does
+  appTip.destroy(); // the Apps tile drops a row
+  assert.equal(tooltip.open, true, "the disk row's tooltip stays");
+  app.on.get?.("mouseleave")?.();
+  assert.equal(tooltip.open, true);
+  diskTip.update("Samsung SSD · 48 °C");
+  assert.equal(tooltip.text, "Samsung SSD · 48 °C", "the open tooltip follows its row's live text");
+  disk.on.get("mouseleave")();
+  assert.equal(tooltip.open, false, "its own row closes it");
+  diskTip.destroy();
+});
+
+test("tooltip: hide with an owner closes only that owner's tooltip; hide without one always closes", async () => {
+  const { tooltip } = await loadTooltip();
+  const a = {};
+  const b = {};
+  tooltip.show("a", rect, false, a);
+  assert.equal(tooltip.owns(a), true);
+  assert.equal(tooltip.owns(b), false);
+  tooltip.hide(b);
+  assert.equal(tooltip.open, true);
+  tooltip.hide(a);
+  assert.equal(tooltip.open, false);
+  tooltip.show("a", rect, false, a);
+  tooltip.hide(); // window blur, pointer left the window, a chart's own readout
+  assert.equal(tooltip.open, false);
+  tooltip.show("chart", rect, true);
+  tooltip.hide(a); // a row's leave does not close a chart readout it never opened
+  assert.equal(tooltip.open, true);
+  tooltip.hide();
+});

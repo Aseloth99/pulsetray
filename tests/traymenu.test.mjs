@@ -12,12 +12,12 @@ const shape = (s) =>
     .map((r) => (r.kind === "sep" ? "|" : r.id))
     .join(" ");
 
-test("the order: Show, Settings, Theme, separator, Mini Gauge, separator, Exit", () => {
-  assert.equal(shape({}), "show settings theme | hud | quit");
+test("the order: Show, Settings, Theme, separator, Mini Gauge, Why Is It Slow?, separator, Exit", () => {
+  assert.equal(shape({}), "show settings theme | hud diagnose | quit");
 });
 
 test("an update on offer goes first, highlighted, with its own separator", () => {
-  assert.equal(shape({ offer: "1.2.0" }), "update | show settings theme | hud | quit");
+  assert.equal(shape({ offer: "1.2.0" }), "update | show settings theme | hud diagnose | quit");
   const [first] = menuRows({ ...base, offer: "1.2.0" });
   assert.equal(first.version, "1.2.0");
   assert.equal(first.strong, true);
@@ -25,13 +25,13 @@ test("an update on offer goes first, highlighted, with its own separator", () =>
 });
 
 test("Show becomes Hide while a pinned panel is open", () => {
-  assert.equal(shape({ popupOpen: true }), "hide settings theme | hud | quit");
+  assert.equal(shape({ popupOpen: true }), "hide settings theme | hud diagnose | quit");
   assert.equal(menuRows({ ...base, popupOpen: true })[0].label, "menuHide");
   assert.equal(menuRows(base)[0].label, "menuShow");
 });
 
 test("the Theme list opens in place: System, Dark, Light, the one in use checked", () => {
-  assert.equal(shape({ themeOpen: true }), "show settings theme theme:system theme:dark theme:light | hud | quit");
+  assert.equal(shape({ themeOpen: true }), "show settings theme theme:system theme:dark theme:light | hud diagnose | quit");
   for (const theme of ["system", "dark", "light"]) {
     const checked = menuRows({ ...base, themeOpen: true, theme })
       .filter((r) => r.kind === "item" && r.sub && r.check)

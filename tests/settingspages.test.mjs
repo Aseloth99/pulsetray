@@ -125,8 +125,8 @@ test("the row and group components: use:tip, no native tooltips, no blur on the 
 });
 
 test("the ways into Settings land on the right page", () => {
-  // every visit of the popup starts on the first page
-  assert.match(page, /listen\("popup-shown", \(\) => \{\s+view = "main";\s+settingsPage = FIRST_PAGE;/);
+  // every visit of the popup starts on the first page (only a "Why Is It Slow?" measurement still to be seen comes first)
+  assert.match(page, /listen\("popup-shown", \(\) => \{\s+view = diag\.resume\(\) \? "diagnose" : "main";\s+settingsPage = FIRST_PAGE;/);
   // a tile's "Edit Modules" opens Modules, a tile's sensor offer General (where Sensor Support is)
   assert.match(page, /settingsPage = "modules";\s+view = "settings";\s+await tick\(\);\s+modulesEl\?\.scrollIntoView/);
   assert.match(page, /settingsPage = "general";\s+view = "settings";\s+await tick\(\);\s+sensorsEl\?\.scrollIntoView/);

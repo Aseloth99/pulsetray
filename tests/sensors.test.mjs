@@ -139,6 +139,19 @@ test("the old visible set-up is offered the switch to invisible mode in one plac
   assert.equal(offer({ lhmOn: false, report: report("off", "legacy") }), null, "off: no switch offered");
 });
 
+test("a laptop whose graphics card can't sleep: the update comes first, in Settings and in the GPU tile", () => {
+  const awake = { ...report("ok", "service"), gpuAwake: true };
+  assert.deepEqual(s.statusLine({ ...awake, smu: "missing" }), { key: "lhmGpuAwake", action: "update", bad: true });
+  assert.equal(s.statusLine(report("ok", "service")).key, "lhmRunning");
+  assert.equal(offer({ tile: "gpu", lhmOn: true, report: awake }), "update");
+  assert.equal(offer({ tile: "cpu", lhmOn: true, report: awake }), null, "one place is enough");
+  assert.equal(offer({ tile: "gpu", lhmOn: true, report: awake, hidden: { install: false, migrate: false, awake: true } }), null);
+  assert.equal(offer({ tile: "gpu", lhmOn: true, report: report("ok", "service") }), null);
+  const settings = read("src/lib/settings.svelte.ts");
+  assert.match(settings, /sensorAwakeHidden: raw\.sensorAwakeHidden === true,/);
+  assert.match(settings, /sensorAwakeHidden: this\.sensorAwakeHidden,/);
+});
+
 test("the motherboard's name: Windows' own first, sensor support's only where Windows has none", () => {
   assert.equal(s.boardName("ASUS PRIME B450M-A", report("ok", "service", "Other")), "ASUS PRIME B450M-A");
   assert.equal(s.boardName("", report("ok", "service", "MSI B650 GAMING PLUS WIFI (MS-7E26)")), "MSI B650 GAMING PLUS WIFI (MS-7E26)");
@@ -163,7 +176,7 @@ test("the offer only leads to the question in Settings; it downloads and starts 
     const src = read(`src/lib/tiles/${file}.svelte`);
     assert.match(src, /import SensorOffer from "\.\.\/SensorOffer\.svelte";/, file);
     assert.match(src, new RegExp(`offerKind\\(\\{\\s+tile: "${tile}",`), file);
-    assert.match(src, /lhmOn: settings\.lhm,\s+report: m\.sensors,\s+hidden: \{ install: settings\.sensorOfferHidden, migrate: settings\.sensorMigrateHidden \},/, file);
+    assert.match(src, /lhmOn: settings\.lhm,\s+report: m\.sensors,\s+hidden: \{ install: settings\.sensorOfferHidden, migrate: settings\.sensorMigrateHidden(, awake: settings\.sensorAwakeHidden)? \},/, file);
     assert.match(src, /\{#if offer\}<SensorOffer kind=\{offer\} \/>\{\/if\}/, file);
     assert.match(src, /const offer = \$derived\(\s+adv\s+\?/, `${file}: the advanced view only`);
   }
@@ -185,7 +198,7 @@ test("the question before downloading says plainly what happens, in both languag
     [/official GitHub release/, /resmî GitHub sürümünden/],
     [/administrator permission once/, /bir kez yönetici izni/],
     [/no window or tray icon/, /pencere ya da simge göstermeden/],
-    [/starts with Windows without asking again/, /Windows ile birlikte, yeniden sormadan başlar/],
+    [/only while PulseTray is open, without asking again/, /yalnızca PulseTray açıkken çalışır; yeniden sormaz/],
     [/not code-signed/, /kod imzalı değildir/],
     [/PawnIO driver/, /PawnIO sürücüsü/],
     [/port \{n\}/, /\{n\} numaralı port/],
@@ -314,7 +327,7 @@ test("a reading says which tool it comes from", () => {
 const KEYS = [
   "srcLhm", "lhm", "lhmHint", "lhmPort", "lhmInstallBtn", "lhmOfferText", "lhmOfferHide", "lhmMigrateOfferText",
   "lhmInstallTitle", "lhmInstallText", "lhmInstallNote", "lhmInstallYes", "lhmMigrate", "lhmMigrateTitle", "lhmMigrateText",
-  "lhmRepair", "lhmRepairTitle", "lhmRepairText", "lhmUpdate", "lhmUpdateTitle", "lhmUpdateText", "lhmUpdateLimits", "lhmSmuModule", "lhmSmuPawnio", "lhmSmuRefused", "lhmSmuCpu", "lhmSmuStart",
+  "lhmRepair", "lhmRepairTitle", "lhmRepairText", "lhmUpdate", "lhmUpdateTitle", "lhmUpdateText", "lhmUpdateBtn", "lhmGpuAwake", "lhmAwakeText", "lhmAwakeOfferText", "lhmUpdateLimits", "lhmSmuModule", "lhmSmuPawnio", "lhmSmuRefused", "lhmSmuCpu", "lhmSmuStart",
   "lhmCancel", "lhmInstalling", "lhmCancelled", "lhmWaiting",
   "lhmRunning", "lhmReadingOther", "lhmLegacy", "lhmDenied", "lhmDeniedOther", "lhmNotAnswering", "lhmNotFound",
   "lhmRemoveTitle", "lhmRemoveText", "lhmRemoveYes", "lhmKeep", "lhmRemoving", "lhmRemoved",

@@ -14,7 +14,7 @@
   import { toolSourceKey, offerKind } from "../sensors";
   import SensorOffer from "../SensorOffer.svelte";
   import { inBadge } from "../tiledetail";
-  import { cpuViewText, cpuViewTip, cpuViewTone } from "../limits";
+  import { cpuViewLimited, cpuViewText, cpuViewTip, cpuViewTone } from "../limits";
 
   let { m, adv, span }: { m: Metrics; adv: boolean; span: number } = $props();
   const hw = $derived(store.hw);
@@ -155,7 +155,7 @@
         {#if m.cpuPowerW != null && show("power") && !inBadge("cpu", badgeShows, "power")}
           <Kv label={tr("cpuPower")} value="{m.cpuPowerW.toFixed(1)} W" title={powerTip} />
         {/if}
-        {#if limit && show("limit")}
+        {#if limit && cpuViewLimited(limit) && show("limit")}
           <Kv label={tr("limitShort")} value={cpuViewText(limit, tr, pc)} title={cpuViewTip(limit, tr, pc)} tone={cpuViewTone(limit)} />
         {/if}
       </div>

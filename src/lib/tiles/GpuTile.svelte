@@ -48,7 +48,7 @@
           shown: (opt) => show(opt) || settings.badgeOf("gpu") === opt,
           lhmOn: settings.lhm,
           report: m.sensors,
-          hidden: { install: settings.sensorOfferHidden, migrate: settings.sensorMigrateHidden },
+          hidden: { install: settings.sensorOfferHidden, migrate: settings.sensorMigrateHidden, awake: settings.sensorAwakeHidden },
         })
       : null,
   );
@@ -135,7 +135,7 @@
               <Kv label={tr("fan")} value="{s.fanRpm} rpm" />
             {/if}
           {/if}
-          {#if lim && show("limit")}
+          {#if lim?.length && show("limit")}
             <Kv label={tr("limitShort")} value={gpuLineText(lim, tr)} title={gpuLineTip(lim, gpu.name, tr)} tone={limitTone(lim)} />
           {/if}
         </div>

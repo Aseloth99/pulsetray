@@ -73,6 +73,9 @@ const LABELS = [
   "diskModels", "diskHealth", "hudTitle", "hudOn", "hudLocked", "hudHideFs", "hudMenu", "trayIcon", "chartHistory", "appReveal",
   "appEnd", "appEndConfirm", "appEndConfirmN", "menuShow", "menuHide", "menuTheme", "menuQuit", "quit", "swap", "threadCount", "os",
   "addChart", "removeChart", "continuous", "gpu", "alertGpuTemp", "updateInstalledTitle", "updateNow", "updateCancel",
+  "diagnose", "dg_longer", "dg_again", "dg_copy", "dg_done", "dg_found", "dg_maybe", "dg_none", "dg_measured", "dg_openStorage", "dg_openPower",
+  "dg_openUpdate", "dg_memory", "dg_memoryPaging", "dg_commit", "dg_cpu", "dg_cpuFull", "dg_heat", "dg_limited", "dg_interrupts", "dg_disk",
+  "dg_diskSlow", "dg_hdd", "dg_space", "dg_health", "dg_gpu", "dg_vram", "dg_saver", "dg_plan", "dg_restart", "dg_uptime",
 ];
 
 test("the labels that used to be sentence case", () => {
@@ -91,7 +94,7 @@ test("a notification is titled with what happened, not with the app's name", () 
 
 test("no exclamation marks, and an ellipsis only where something is in progress or a list goes on", () => {
   // (PulseTray has no command that opens a file picker or asks for input, so no label ends in an ellipsis.)
-  const progress = ["waiting", "checking", "updateDownloading", "updateInstalling", "batHistLoading", "lhmInstalling", "lhmRemoving", "lhmWaiting", "pingHint", "dataReading", "dataAppsLoading"];
+  const progress = ["waiting", "checking", "updateDownloading", "updateInstalling", "batHistLoading", "lhmInstalling", "lhmRemoving", "lhmWaiting", "pingHint", "dataReading", "dataAppsLoading", "dg_measuring"];
   for (const [lang, d] of [["en", en], ["tr", tr]]) {
     for (const [k, v] of Object.entries(d)) {
       assert.ok(!v.includes("!"), `${lang}.${k}: ${v}`);

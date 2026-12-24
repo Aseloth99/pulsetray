@@ -6,9 +6,9 @@
 class SensorRequest {
   /** Counts the clicks: each one is acted on once. */
   n = $state(0);
-  kind = $state<"install" | "migrate">("install");
+  kind = $state<"install" | "migrate" | "update">("install");
 
-  open(kind: "install" | "migrate") {
+  open(kind: "install" | "migrate" | "update") {
     this.kind = kind;
     this.n++;
   }

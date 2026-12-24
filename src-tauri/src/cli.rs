@@ -108,8 +108,30 @@ PulseTray's top-apps lists.",
                     processes,
                 )
             },
+            Command {
+                options: vec![Opt::integer("--seconds", "N", "How long to measure.", 1, 60, 5)],
+                examples: vec![format!("{PROGRAM} --cli diagnose"), format!("{PROGRAM} --cli diagnose --seconds 15")],
+                result: "Fields: time, seconds, cpu_percent, memory_percent, disk_active_percent (the busiest drive), \
+gpu_percent (the busiest card, null without one), findings [{id, level, value, of, about, apps [{name, pids, value, job, \
+has_window}]}], worst first; [] = nothing holds the PC back. level: bad (the reason), warn (a likely one), info (good \
+to know).",
+                ..Command::new(
+                    "diagnose",
+                    "Why is this PC slow? Measures for a few seconds and lists what holds it back, with the apps behind it.",
+                    diagnose,
+                )
+            },
         ],
         notes: vec![
+            "diagnose: value and of by id: memory (bytes available / installed; about paging = Windows keeps reading \
+memory back from the drive), commit (bytes committed / the limit), cpu (load % / 100), heat (degrees C, 0 = not known), \
+limited (% of full performance allowed / 100), interrupts (% of CPU time spent on devices / 100), disk (active % / ms \
+per request, 0 = not known; about = drive letters), hdd (Windows is on a hard disk), space (bytes free / size of the \
+Windows drive), health (a drive reports wear or errors; about = model), gpu (load % / 100), vram (bytes used / total), \
+saver (battery saver is on), plan (the Power saver plan is active), app (one busy app: CPU cores' worth of work / \
+cores), restart (Windows Update waits for a restart), uptime (days). An app's value is CPU % (cpu, app), bytes \
+(memory), bytes per second (disk) or GPU % (gpu, vram); job names parts of Windows with a known task (defender, update, \
+indexing, vm, kernel ...); has_window false = neither it nor the program that started it has a window.",
             "Loads and speeds are rates, so every command reads twice, --interval seconds apart (snapshot and processes: \
 0.5 s by default; watch: the time between samples). A snapshot takes about a second.",
             "Percentages are 0-100. An app's cpu_percent is its share of the whole CPU (all cores together), as in Task \
@@ -335,6 +357,42 @@ fn processes(ctx: &Context) -> Result<Fields, CliError> {
         .with("total", list.len())
         .with("process_count", list.iter().map(|p| p.count as u64).sum::<u64>())
         .with("processes", list[..shown].iter().map(proc_json).collect::<Vec<_>>()))
+}
+
+fn diagnose(ctx: &Context) -> Result<Fields, CliError> {
+    let seconds = ctx.integer("seconds") as u32;
+    ctx.check()?;
+    let mut hardware = HardwareLater::start();
+    let mut stopped = None;
+    let r = crate::diagnose::run(
+        seconds,
+        || hardware.get(ctx, HARDWARE_WAIT).ok().flatten().cloned(),
+        |wait| ctx.sleep(wait).map_err(|e| stopped = Some(e)).is_ok(),
+    );
+    if let Some(e) = stopped {
+        return Err(e);
+    }
+    ctx.check()?;
+    ctx.finishing();
+    let r = r.ok_or_else(|| CliError::job("no_measurement", "Nothing could be measured."))?;
+    let findings: Vec<Value> = r.findings.iter().map(finding_json).collect();
+    Ok(Fields::new()
+        .with("time", iso_utc(r.ts_ms))
+        .with("seconds", round(r.seconds, 1))
+        .with("cpu_percent", r1(r.cpu))
+        .with("memory_percent", r1(r.mem_used_pct))
+        .with("disk_active_percent", r1(r.disk))
+        .with("gpu_percent", r.gpu.map_or(Value::Null, r1))
+        .with("findings", findings))
+}
+
+fn finding_json(f: &crate::diagnose::Finding) -> Value {
+    let apps: Vec<Value> = f
+        .apps
+        .iter()
+        .map(|a| json!({ "name": a.name, "pids": a.pids, "value": r1(a.value), "job": a.job, "has_window": a.window }))
+        .collect();
+    json!({ "id": f.id, "level": f.level, "value": r1(f.value), "of": r1(f.of), "about": text(&f.what), "apps": apps })
 }
 
 /// The app list sorted by `key` (the sampler sorts each list itself, busiest first).
@@ -833,7 +891,7 @@ mod tests {
         for later in [
             "tektik::handle()",
             "wait_for_previous_instance()",
-            "updater::startup_guard()",
+            "updater::startup_guard(",
             "tauri::generate_context!()",
             "tauri::Builder::default()",
             "tauri_plugin_single_instance::init",
@@ -1086,14 +1144,40 @@ mod tests {
     }
 
     #[test]
-    fn help_describes_the_three_commands() {
+    fn diagnose_measures_and_lists_findings() {
+        let (code, raw, lines) = run(&["diagnose", "--seconds", "1"]);
+        assert_eq!(code, 0, "{raw:?}");
+        let r = lines.last().unwrap();
+        assert!(r["seconds"].as_f64().unwrap() >= 0.9);
+        assert!(r["memory_percent"].as_f64().unwrap() > 0.0);
+        for f in r["findings"].as_array().unwrap() {
+            assert!(["bad", "warn", "info"].contains(&f["level"].as_str().unwrap()), "{f}");
+            assert!(f["id"].is_string() && f["apps"].is_array(), "{f}");
+        }
+        let f = crate::diagnose::Finding {
+            id: "app",
+            level: "warn",
+            value: 3.96,
+            of: 12.0,
+            what: String::new(),
+            apps: vec![crate::diagnose::AppShare { name: "x.exe".into(), pids: vec![3], value: 33.04, job: None, window: false }],
+        };
+        assert_eq!(
+            finding_json(&f),
+            json!({"id": "app", "level": "warn", "value": 4.0, "of": 12.0, "about": null,
+                "apps": [{"name": "x.exe", "pids": [3], "value": 33.0, "job": null, "has_window": false}]})
+        );
+    }
+
+    #[test]
+    fn help_describes_the_commands() {
         let (code, _, lines) = run(&["help"]);
         assert_eq!(code, 0);
         let h = &lines[0];
         assert_eq!(h["app"], "PulseTray");
         assert_eq!(h["version"], env!("CARGO_PKG_VERSION"));
         let names: Vec<&str> = h["commands"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["snapshot", "watch", "processes", "help", "version"]);
+        assert_eq!(names, ["snapshot", "watch", "processes", "diagnose", "help", "version"]);
         for c in h["commands"].as_array().unwrap() {
             assert!(!c["examples"].as_array().unwrap().is_empty(), "{c}");
         }

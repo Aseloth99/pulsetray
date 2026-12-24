@@ -10,8 +10,17 @@ class TooltipState {
 
   /** Cancels the leave watch of the open tooltip (the pointer can leave the window unseen; see leaveguard.ts). */
   private unwatch: (() => void) | null = null;
+  /** What opened the tooltip (a `use:tip` element), or null. Only that owner's hide closes it: when the Apps list
+   *  changes, its removed rows run their `tip` destroy, and that closed the tooltip of a row still being hovered. */
+  private owner: object | null = null;
 
-  show(text: string, r: DOMRect, above = false) {
+  /** Whether `owner` opened the tooltip that is showing now. */
+  owns(owner: object): boolean {
+    return untrack(() => this.open) && this.owner === owner;
+  }
+
+  show(text: string, r: DOMRect, above = false, owner: object | null = null) {
+    this.owner = owner;
     this.text = text;
     this.above = above;
     this.rect = { left: r.left, top: r.top, width: r.width, height: r.height };
@@ -22,7 +31,10 @@ class TooltipState {
     });
   }
 
-  hide() {
+  /** Closes the tooltip; with an `owner`, only if that owner opened it. */
+  hide(owner?: object) {
+    if (owner !== undefined && this.owner !== owner) return;
+    this.owner = null;
     // This can run while Svelte is updating the page: when the view changes, the focused button is removed and the
     // browser fires its focusout right then. Writing state there threw state_unsafe_mutation, so the state is read
     // and written untracked (the running update must not depend on it either) and only when the tooltip is open.
@@ -59,14 +71,14 @@ export function tip(node: HTMLElement, text: string) {
   const show = () => {
     if (!current) return;
     clearTimeout(timer);
-    timer = setTimeout(() => tooltip.show(current, node.getBoundingClientRect()), 350);
+    timer = setTimeout(() => tooltip.show(current, node.getBoundingClientRect(), false, node), 350);
   };
   const onFocus = () => {
     if (keyboard) show();
   };
   const hide = () => {
     clearTimeout(timer);
-    tooltip.hide();
+    tooltip.hide(node); // only this element's own tooltip: never one another element is showing
   };
 
   node.addEventListener("mouseenter", show);
@@ -79,6 +91,7 @@ export function tip(node: HTMLElement, text: string) {
     update(next: string) {
       current = next;
       if (!next) hide();
+      else if (tooltip.owns(node)) untrack(() => (tooltip.text = next)); // the open tooltip follows the live value
     },
     destroy() {
       hide();

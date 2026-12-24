@@ -655,7 +655,14 @@ fn move_out(exe: &Path, keep: &Path) {
     }
 }
 
-pub fn startup_guard() -> bool {
+///
+/// Only one start at a time counts: a second one (the app is running, or several files were opened at once) hands over
+/// to the first and says nothing about the new version. `identifier`: this app's, a test copy has its own.
+pub fn startup_guard(identifier: &str) -> bool {
+    #[cfg(windows)]
+    if !alone(identifier) {
+        return false;
+    }
     let Ok(exe) = std::env::current_exe() else { return false };
     if guard_at(&exe, keep_dir().as_deref(), env!("CARGO_PKG_VERSION")) != Guard::RolledBack {
         return false;
@@ -668,6 +675,16 @@ pub fn startup_guard() -> bool {
         let _ = std::process::Command::new(&exe).arg("--minimized").creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).spawn();
     }
     true
+}
+
+/// True for the first process of this app, as long as it lives.
+#[cfg(windows)]
+fn alone(identifier: &str) -> bool {
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    let name = windows::core::HSTRING::from(format!("{identifier}-start"));
+    // SAFETY: a zero-terminated name; the handle stays open until the process ends, on purpose.
+    unsafe { CreateMutexW(None, false, &name).is_err() || GetLastError() != ERROR_ALREADY_EXISTS }
 }
 
 fn guard_at(exe: &Path, keep: Option<&Path>, version: &str) -> Guard {
@@ -1711,5 +1728,14 @@ mod tests {
             Err(UpdErr::Http(404))
         });
         assert_eq!((r, calls), (Err(UpdErr::Http(404)), 1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_second_process_is_no_start_of_its_own() {
+        let id = format!("test.guard.{}", std::process::id());
+        assert!(alone(&id));
+        assert!(!alone(&id), "the first one still runs");
+        assert!(alone(&format!("{id}.other")));
     }
 }

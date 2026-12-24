@@ -53,6 +53,9 @@
   import { caps } from "#lib/caps.svelte.ts";
   import BatteryHistory from "#lib/BatteryHistory.svelte";
   import DataUsage from "#lib/DataUsage.svelte";
+  import DiagnoseView from "#lib/DiagnoseView.svelte";
+  import { diag } from "#lib/diagnose.svelte.ts";
+  import { verdict } from "#lib/diagnose.ts";
   import { primaryGpu } from "#lib/gpus.ts";
   import UpdateView from "#lib/UpdateView.svelte";
   import { update } from "#lib/update.svelte.ts";
@@ -66,7 +69,7 @@
   import SettingRow from "#lib/SettingRow.svelte";
   import { FIRST_PAGE, navCompact, pageDef, type SettingsPage } from "#lib/settingspages.ts";
 
-  let view = $state<"main" | "settings" | "battery" | "data" | "update">("main");
+  let view = $state<"main" | "settings" | "battery" | "data" | "diagnose" | "update">("main");
   /** The Settings page on screen (settingspages.ts). Every visit of the popup starts again on the first one. */
   let settingsPage = $state<SettingsPage>(FIRST_PAGE);
   /** Width of the Settings area: a narrow popup keeps only the sidebar's icons. */
@@ -444,7 +447,7 @@
     invoke("popup_settled").catch(() => {});
   }
   $effect(() => {
-    if (view === "settings" || view === "battery" || view === "data") invoke("set_popup_height", { height: 744 });
+    if (view === "settings" || view === "battery" || view === "data" || view === "diagnose") invoke("set_popup_height", { height: 744 });
     if (view !== "main" || !masonryEl) return;
     const ro = new ResizeObserver(fit);
     ro.observe(masonryEl);
@@ -496,6 +499,19 @@
     if (update.phase.state === "downloading") update.cancel();
     view = "main";
   }
+  // "Why Is It Slow?": leaving the page ends a measurement; one that ends while the popup is closed says so in a notification,
+  // and the next opening shows what it found.
+  let onDiagnose = false;
+  $effect(() => {
+    const now = view === "diagnose";
+    if (onDiagnose && !now) untrack(() => diag.leave());
+    onDiagnose = now;
+  });
+  diag.onUnseen = (r) => {
+    const v = verdict(r, settings.lang);
+    const body = v.level === "good" ? v.title : `${v.title}: ${v.text}`;
+    invoke("diagnose_done", { title: tr("dg_done"), body }).catch(() => {});
+  };
   /** "Later": this version is remembered and no longer installs by itself (the pill and "Update" stay). */
   function laterUpdate() {
     update.later();
@@ -622,14 +638,14 @@
     seenRequest = n;
     untrack(() => openSensorAsk(sensorRequest.kind));
   });
-  async function openSensorAsk(kind: "install" | "migrate") {
+  async function openSensorAsk(kind: "install" | "migrate" | "update") {
     // Sensor Support is on Settings > General
     settingsPage = "general";
     view = "settings";
     await tick();
     sensorsEl?.scrollIntoView({ block: "center" });
     if (lhmBusy) return;
-    if (kind === "migrate") lhmAction("migrate");
+    if (kind !== "install") lhmAction(kind);
     else if (!settings.lhm && !lhmAsk) await toggleLhm();
   }
   /** The port box: a port is kept; anything else puts the old one back. */
@@ -884,6 +900,11 @@
         .catch(() => {});
     }
     const unlisten = listen("open-settings", () => (view = "settings"));
+    // The tray menu's "Why Is It Slow?"
+    const unDiagnose = listen("open-diagnose", () => {
+      if (view === "diagnose" && diag.phase !== "running") diag.start();
+      view = "diagnose";
+    });
     invoke<Notice | null>("get_notice")
       .then((n) => (notice = n))
       .catch(() => {});
@@ -910,7 +931,7 @@
     // Every visit starts on the main view (not wherever it was left) with a fresh layout measurement.
     const unResizeEnd = listen("resize-ended", () => endResize());
     const unShown = listen("popup-shown", () => {
-      view = "main";
+      view = diag.resume() ? "diagnose" : "main";
       settingsPage = FIRST_PAGE;
       shownCount++;
       settleAfterShow();
@@ -925,6 +946,7 @@
       document.removeEventListener("visibilitychange", onShow);
       window.removeEventListener("focus", onShow);
       unlisten.then((f) => f());
+      unDiagnose.then((f) => f());
       unShown.then((f) => f());
       unResizeEnd.then((f) => f());
       unNotice.then((f) => f());
@@ -1147,6 +1169,9 @@
       >
         <Icon name="pin" />
       </button>
+      <button class="icon-btn" use:tip={tr("diagnoseTip")} aria-label={tr("diagnose")} onclick={() => (view = "diagnose")}>
+        <Icon name="diagnose" />
+      </button>
       <!-- Quick light/dark switch: flips what is on screen now (the "System" choice stays in Settings). -->
       <button
         class="icon-btn"
@@ -1218,6 +1243,16 @@
     </header>
     <main class="settings" in:fly={viewSlide()}>
       <BatteryHistory />
+    </main>
+  {:else if view === "diagnose"}
+    <header class="top" in:fade={viewIn()}>
+      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} onclick={() => (view = "main")}>
+        <Icon name="back" />
+      </button>
+      <h1 class="grow">{tr("diagnose")}</h1>
+    </header>
+    <main class="settings" in:fly={viewSlide()}>
+      <DiagnoseView {version} copy={copyText} />
     </main>
   {:else if view === "data"}
     <header class="top" in:fade={viewIn()}>
@@ -1323,7 +1358,7 @@
                     {@const yes = { install: "lhmInstallYes", migrate: "lhmMigrate", repair: "lhmRepair", update: "lhmUpdate", remove: "lhmRemoveYes" } as const}
                     <div class="ask" role="alertdialog" aria-labelledby="lhm-ask-title" aria-describedby="lhm-ask-text">
                       <b id="lhm-ask-title">{tr(title[lhmAsk])}</b>
-                      <p class="sub" id="lhm-ask-text">{tr(text[lhmAsk])}</p>
+                      <p class="sub" id="lhm-ask-text">{tr(lhmAsk === "update" && lhmLine?.key === "lhmGpuAwake" ? "lhmAwakeText" : text[lhmAsk])}</p>
                       {#if lhmAsk === "install"}<p class="sub">{tr("lhmInstallNote").replace("{n}", String(settings.lhmPort))}</p>{/if}
                       {#if lhmBusy}<p class="sub working">{tr(remove ? "lhmRemoving" : "lhmInstalling")}</p>{/if}
                       <div class="ask-btns">

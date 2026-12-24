@@ -7,8 +7,10 @@
 //! **How it runs.** LHM reads its sensors through a kernel driver and therefore needs administrator rights, and
 //! version 0.9.6 has no way to hide both its window and its tray icon: started minimized it is either a taskbar
 //! button or a tray icon. So it is not started in the user's session at all. It is installed into
-//! `%ProgramFiles%\PulseTray Sensors` and started at boot by a scheduled task that runs as SYSTEM: such a task
-//! runs in session 0, where nothing is shown to anyone, and it needs no prompt at the next start.
+//! `%ProgramFiles%\PulseTray Sensors` and started by a scheduled task that runs as SYSTEM: such a task runs in
+//! session 0, where nothing is shown to anyone, and it needs no prompt at the next start. PulseTray starts it when it
+//! starts itself and stops it when it quits (sensortask.rs): nothing runs, and nothing takes from a laptop's battery,
+//! while PulseTray does not. (Set-ups of 1.0.28 and earlier started at boot.)
 //!
 //! **Why that is safe.**
 //!   * Nothing that runs elevated or as SYSTEM comes from a folder the user can write to: the task starts the exe
@@ -37,7 +39,7 @@
 //! **The CPU's own limiters.** On a Ryzen whose PM table PulseTray knows (smu.rs `known_cpu`), the same step also
 //! puts a copy of PulseTray next to LHM (`PulseTraySensors.exe`, checked against the SHA-256 of the running exe after
 //! it was copied there) with PawnIO's signed RyzenSMU module, taken out of the checked LHM package, and a second
-//! task that starts it as SYSTEM at boot (`helper_task_xml`; smuhelper.rs says what it does). It is optional: when
+//! task that starts it as SYSTEM (`helper_task_xml`; smuhelper.rs says what it does). It is optional: when
 //! any part of it fails, LHM is set up as before and the helper's task is removed.
 //!
 //! **Switching the feature off** offers to remove it all again: the tasks, the folder, and the PawnIO driver when
@@ -83,7 +85,7 @@ pub enum Setup {
     Reachable,
     /// PulseTray's old, visible LHM: read it, and offer to switch it to the invisible one.
     Legacy,
-    /// PulseTray's invisible LHM is installed: just read it (it starts at boot).
+    /// PulseTray's invisible LHM is installed: just read it (PulseTray starts it).
     Service,
     /// Nothing: offer to download and set it up.
     Missing,
@@ -276,6 +278,10 @@ pub fn legacy_present(dir: &Path) -> bool {
 static DATA_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 /// This PulseTray version already set the SMU helper up (`State::smu`): it is not offered again (smu.rs `judge`).
 static SMU_TRIED: AtomicBool = AtomicBool::new(false);
+/// PulseTray's own set-up on this PC still reads the graphics cards (`State::no_gpu` is off).
+static READS_GPUS: AtomicBool = AtomicBool::new(false);
+/// The tasks of PulseTray's own set-up run only while PulseTray does (`State::on_demand`).
+static ON_DEMAND: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -293,6 +299,12 @@ pub struct State {
     pub step: u32,
     /// The PulseTray version that last set Sensor Support up with the SMU helper (an attempt, whatever came of it).
     pub smu: Option<String>,
+    /// LHM leaves the graphics cards alone (a PC with a battery, see `reads_gpus`).
+    pub no_gpu: bool,
+    /// PulseTray starts and stops the tasks itself (sensortask.rs); earlier set-ups start at boot.
+    pub on_demand: bool,
+    /// Windows refused that on this PC: the next set-up starts at boot again.
+    pub at_boot: bool,
 }
 
 /// The file as it is stored: the secret only encrypted.
@@ -306,12 +318,18 @@ struct Stored {
     step: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     smu: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_gpu: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    on_demand: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    at_boot: bool,
 }
 
 pub fn encode_state(s: &State, protect: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Option<String> {
     use base64::Engine;
     let blob = protect(s.secret.as_bytes())?;
-    let stored = Stored { v: 1, mode: s.mode, port: s.port, secret: base64::engine::general_purpose::STANDARD.encode(blob), step: s.step, smu: s.smu.clone() };
+    let stored = Stored { v: 1, mode: s.mode, port: s.port, secret: base64::engine::general_purpose::STANDARD.encode(blob), step: s.step, smu: s.smu.clone(), no_gpu: s.no_gpu, on_demand: s.on_demand, at_boot: s.at_boot };
     serde_json::to_string_pretty(&stored).ok()
 }
 
@@ -320,7 +338,7 @@ pub fn decode_state(text: &str, unprotect: impl Fn(&[u8]) -> Option<Vec<u8>>) ->
     let stored: Stored = serde_json::from_str(text).ok()?;
     let blob = base64::engine::general_purpose::STANDARD.decode(stored.secret).ok()?;
     let secret = String::from_utf8(unprotect(&blob)?).ok()?;
-    valid_secret(&secret).then_some(State { mode: stored.mode, port: stored.port, secret, step: stored.step, smu: stored.smu })
+    valid_secret(&secret).then_some(State { mode: stored.mode, port: stored.port, secret, step: stored.step, smu: stored.smu, no_gpu: stored.no_gpu, on_demand: stored.on_demand, at_boot: stored.at_boot })
 }
 
 /// 64 lower-case hex digits (32 random bytes): the only thing ever written as LHM's password.
@@ -430,10 +448,52 @@ pub fn remember_step(step: u32) {
 /// At start-up: where PulseTray keeps its record, and the sensor thread's hooks and password.
 pub fn init(data_dir: Option<PathBuf>) {
     let _ = DATA_DIR.set(data_dir);
-    lhm::set_hooks(installed, remember_step);
+    lhm::set_hooks(installed, remember_step, start_sensors, stop_sensors);
     let state = load_state();
     SMU_TRIED.store(state.as_ref().is_some_and(|s| tried_now(s.smu.as_deref())), Ordering::Relaxed);
+    READS_GPUS.store(state.as_ref().is_some_and(|s| !s.no_gpu), Ordering::Relaxed);
+    ON_DEMAND.store(state.as_ref().is_some_and(|s| s.on_demand), Ordering::Relaxed);
     lhm::set_auth(state.map(|s| lhm::Auth { secret: s.secret, step: s.step }));
+}
+
+/// Starts PulseTray's own set-up, which only runs while PulseTray does; true when it will answer soon.
+fn start_sensors() -> bool {
+    if !ON_DEMAND.load(Ordering::Relaxed) || !service_installed() {
+        return false;
+    }
+    crate::sensortask::on_session_end(stop_sensors);
+    match crate::sensortask::start() {
+        crate::sensortask::Started::Yes => true,
+        crate::sensortask::Started::Failed => false,
+        crate::sensortask::Started::Refused => {
+            // "Repair" then makes tasks that start at boot, as earlier versions did
+            if let Some(mut s) = load_state().filter(|s| !s.at_boot) {
+                s.at_boot = true;
+                let _ = save_state(&s);
+            }
+            false
+        }
+    }
+}
+
+/// Nothing reads the sensors any more (PulseTray quits, the feature was switched off, the session ends).
+pub fn stop_sensors() {
+    if ON_DEMAND.load(Ordering::Relaxed) {
+        crate::sensortask::stop();
+    }
+}
+
+/// Should LHM read the graphics cards? Not on a PC with a battery: it asks NVIDIA's and AMD's driver every second,
+/// and a laptop's second card, which Windows switches off while nothing uses it, then never sleeps and empties the
+/// battery. PulseTray reads the cards itself there, only while they work (metrics.rs `worth_probing`). On a desktop
+/// nothing sleeps, and LHM adds the fan's real speed.
+pub fn reads_gpus(battery: bool) -> bool {
+    !battery
+}
+
+/// PulseTray's own set-up keeps this laptop's graphics card awake: setting it up again ends that.
+pub fn keeps_gpu_awake(battery: bool) -> bool {
+    !reads_gpus(battery) && READS_GPUS.load(Ordering::Relaxed)
 }
 
 /// Did this very PulseTray version set the SMU helper up?
@@ -567,8 +627,8 @@ fn xml_attr(v: &str) -> String {
 /// the secret as password); started minimized without a tray icon (in session 0 nothing would show anyway, and a
 /// tray icon would only make LHM try for seconds to add one); the sensor groups no tile uses are off (network
 /// adapters, memory modules, power supplies, batteries, external fan controllers and power meters: less to read,
-/// and no serial or USB devices are opened). No `listenerIp`: LHM accepts none of this PC only.
-pub fn service_config_xml(port: u16, secret: &str) -> String {
+/// and no serial or USB devices are opened). `gpus`: see `reads_gpus`. No `listenerIp`: LHM accepts none of this PC only.
+pub fn service_config_xml(port: u16, secret: &str, gpus: bool) -> String {
     let add = |key: &str, value: &str| format!("    <add key=\"{key}\" value=\"{}\" />\r\n", xml_attr(value));
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<configuration>\r\n  <appSettings>\r\n");
     xml += &add("listenerPort", &port.to_string());
@@ -580,6 +640,7 @@ pub fn service_config_xml(port: u16, secret: &str) -> String {
         ("startMinMenuItem", true),
         ("minTrayMenuItem", false),
         ("minCloseMenuItem", false),
+        ("gpuMenuItem", gpus),
         ("nicMenuItem", false),
         ("ramMenuItem", false),
         ("psuMenuItem", false),
@@ -593,24 +654,34 @@ pub fn service_config_xml(port: u16, secret: &str) -> String {
     xml
 }
 
-/// The scheduled task: at boot, as SYSTEM (session 0: no window, no tray icon, no prompt), with no time limit,
-/// on battery too, one instance, restarted if it fails to start. `@DIR@` is filled in by the script with the
-/// folder it installed to.
-pub fn task_xml() -> String {
-    task_xml_for(TASK_NAME, "Starts LibreHardwareMonitor without a window for PulseTray's sensor support.", EXE, "")
+/// Who may do what with the tasks: SYSTEM and administrators everything, whoever is signed in at this PC may look at
+/// them, start them and stop them (generic read and execute). What they run and as whom stays out of reach.
+const TASK_ACCESS: &str = "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;IU)";
+
+/// The scheduled task: as SYSTEM (session 0: no window, no tray icon, no prompt), with no time limit, on battery too,
+/// one instance, restarted if it fails to start. No trigger: PulseTray starts it (`at_boot`: Windows does, for a PC
+/// where that was refused). `@DIR@` is filled in by the script with the folder it installed to.
+pub fn task_xml(at_boot: bool) -> String {
+    task_xml_for(TASK_NAME, "Starts LibreHardwareMonitor without a window for PulseTray's sensor support, while PulseTray runs.", EXE, "", at_boot)
 }
 
 /// The SMU helper's task: the same settings, its own exe with its one argument.
-pub fn helper_task_xml() -> String {
+pub fn helper_task_xml(at_boot: bool) -> String {
     task_xml_for(
         HELPER_TASK,
         "Reads the CPU's power management table for PulseTray's sensor support (no window, read only).",
         crate::smuhelper::EXE_NAME,
         crate::smuhelper::FLAG,
+        at_boot,
     )
 }
 
-fn task_xml_for(uri: &str, description: &str, exe: &str, arguments: &str) -> String {
+fn task_xml_for(uri: &str, description: &str, exe: &str, arguments: &str, at_boot: bool) -> String {
+    let (access, triggers) = if at_boot {
+        (String::new(), "<Triggers>\n    <BootTrigger>\n      <Enabled>true</Enabled>\n    </BootTrigger>\n  </Triggers>")
+    } else {
+        (format!("\n    <SecurityDescriptor>{TASK_ACCESS}</SecurityDescriptor>"), "<Triggers />")
+    };
     let arguments = if arguments.is_empty() { String::new() } else { format!("\n      <Arguments>{arguments}</Arguments>") };
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -618,13 +689,9 @@ fn task_xml_for(uri: &str, description: &str, exe: &str, arguments: &str) -> Str
   <RegistrationInfo>
     <Author>PulseTray</Author>
     <Description>{description}</Description>
-    <URI>\{uri}</URI>
+    <URI>\{uri}</URI>{access}
   </RegistrationInfo>
-  <Triggers>
-    <BootTrigger>
-      <Enabled>true</Enabled>
-    </BootTrigger>
-  </Triggers>
+  {triggers}
   <Principals>
     <Principal id="Author">
       <UserId>S-1-5-18</UserId>
@@ -690,6 +757,10 @@ pub struct Plan<'a> {
     /// SHA-256: the copy is checked against it where only administrators can write.
     pub helper: Option<&'a Path>,
     pub helper_sha: &'a str,
+    /// LHM reads the graphics cards too (Install; `reads_gpus`).
+    pub gpus: bool,
+    /// The tasks start at boot instead of with PulseTray (Install; `State::at_boot`).
+    pub at_boot: bool,
 }
 
 /// The script that needs administrator rights. Fixed text; the values go in as base64 (nothing in them can
@@ -926,7 +997,7 @@ pub fn script(plan: &Plan) -> Result<String, SetupErr> {
             if !valid_secret(plan.secret) {
                 return Err(bad("secret"));
             }
-            ("install", text(zip)?, service_config_xml(plan.port, plan.secret))
+            ("install", text(zip)?, service_config_xml(plan.port, plan.secret, plan.gpus))
         }
         Action::Remove => ("remove", String::new(), String::new()),
     };
@@ -936,10 +1007,10 @@ pub fn script(plan: &Plan) -> Result<String, SetupErr> {
         .replace("@LEGACY@", &b64(&legacy))
         .replace("@SHA@", RELEASE_SHA256)
         .replace("@HELPERSHA@", helper_sha)
-        .replace("@HELPERTASK@", &b64(&helper_task_xml()))
+        .replace("@HELPERTASK@", &b64(&helper_task_xml(plan.at_boot)))
         .replace("@HELPER@", &b64(&helper))
         .replace("@CONFIG@", &b64(&config))
-        .replace("@TASK@", &b64(&task_xml())))
+        .replace("@TASK@", &b64(&task_xml(plan.at_boot))))
 }
 
 /// The command line that runs the script file: a few fixed lines (as -EncodedCommand) that read the file, check
@@ -1090,7 +1161,9 @@ pub fn install(port: u16, around_prompt: impl Fn(bool)) -> Result<(), SetupErr> 
     let helper = helper.filter(|_| valid_secret(&helper_sha));
     // Recorded before the prompt: whatever happens next, the password of what may get installed is known.
     let smu = helper.as_ref().map(|_| env!("CARGO_PKG_VERSION").to_string());
-    let mut state = State { mode: Mode::Pending, port, secret: secret.clone(), step: 0, smu };
+    let gpus = reads_gpus(crate::metrics::has_battery());
+    let at_boot = load_state().is_some_and(|s| s.at_boot);
+    let mut state = State { mode: Mode::Pending, port, secret: secret.clone(), step: 0, smu, no_gpu: !gpus, on_demand: !at_boot, at_boot };
     let done = save_state(&state).and_then(|()| {
         let plan = Plan {
             action: Action::Install,
@@ -1100,6 +1173,8 @@ pub fn install(port: u16, around_prompt: impl Fn(bool)) -> Result<(), SetupErr> 
             secret: &secret,
             helper: helper.as_deref(),
             helper_sha: &helper_sha,
+            gpus,
+            at_boot,
         };
         elevate(&plan, &around_prompt)
     });
@@ -1112,6 +1187,11 @@ pub fn install(port: u16, around_prompt: impl Fn(bool)) -> Result<(), SetupErr> 
     state.mode = Mode::Service;
     let _ = save_state(&state);
     SMU_TRIED.store(tried_now(state.smu.as_deref()), Ordering::Relaxed);
+    READS_GPUS.store(gpus, Ordering::Relaxed);
+    ON_DEMAND.store(!at_boot, Ordering::Relaxed);
+    if !at_boot {
+        crate::sensortask::on_session_end(stop_sensors);
+    }
     lhm::set_auth(Some(lhm::Auth { secret, step: 0 }));
     if let Some(dir) = legacy {
         finish_legacy(&dir);
@@ -1129,13 +1209,15 @@ pub fn remove(around_prompt: impl Fn(bool)) -> Result<(), SetupErr> {
     let legacy = legacy_dir().filter(|d| legacy_present(d));
     let legacy_exe = legacy.as_ref().map(|d| d.join(EXE)).filter(|exe| running_from(exe));
     if service || legacy_exe.is_some() {
-        let plan = Plan { action: Action::Remove, zip: None, legacy: legacy_exe.as_deref(), port: 0, secret: "", helper: None, helper_sha: "" };
+        let plan = Plan { action: Action::Remove, zip: None, legacy: legacy_exe.as_deref(), port: 0, secret: "", helper: None, helper_sha: "", gpus: false, at_boot: false };
         elevate(&plan, &around_prompt)?;
     }
     if let Some(dir) = legacy {
         finish_legacy(&dir);
     }
     restore_state(None);
+    READS_GPUS.store(false, Ordering::Relaxed);
+    ON_DEMAND.store(false, Ordering::Relaxed);
     lhm::set_auth(None);
     lhm::refresh_install();
     Ok(())
@@ -1157,7 +1239,7 @@ mod tests {
     fn what_switching_on_finds_and_what_is_reported() {
         assert_eq!(decide(false, false, false), Setup::Missing);
         assert_eq!(decide(false, false, true), Setup::Reachable, "someone else's LHM: just read it");
-        assert_eq!(decide(true, false, false), Setup::Service, "ours, not answering yet: it starts at boot");
+        assert_eq!(decide(true, false, false), Setup::Service, "ours, not answering yet: PulseTray starts it");
         assert_eq!(decide(true, false, true), Setup::Service);
         assert_eq!(decide(false, true, true), Setup::Legacy, "the old visible one: read it and offer the switch");
         assert_eq!(decide(false, true, false), Setup::Legacy);
@@ -1194,7 +1276,7 @@ mod tests {
         // the user's own LHM: its keys come in another order
         let own = "<configuration><appSettings><add key=\"mainForm.Location.X\" value=\"10\" /><add key=\"listenerPort\" value=\"8085\" /><add key=\"runWebServerMenuItem\" value=\"true\" /><add key=\"startMinMenuItem\" value=\"true\" /><add key=\"minTrayMenuItem\" value=\"true\" /><add key=\"minCloseMenuItem\" value=\"true\" /></appSettings></configuration>";
         assert!(!is_legacy_config(own));
-        for not in ["", "<configuration/>", "<add key=\"listenerPort\" />", &service_config_xml(8085, &"a".repeat(64))] {
+        for not in ["", "<configuration/>", "<add key=\"listenerPort\" />", &service_config_xml(8085, &"a".repeat(64), true)] {
             assert!(!is_legacy_config(not), "{not:?}");
         }
         assert_eq!(config_keys("<add key=\"a\" value=\"1\"/><add value=\"x\" key=\"b\" /><add/>"), ["a", "b"]);
@@ -1271,7 +1353,7 @@ mod tests {
     #[test]
     fn the_record_keeps_the_secret_only_encrypted() {
         let secret = "0123456789abcdef".repeat(4);
-        let s = State { mode: Mode::Service, port: 8085, secret: secret.clone(), step: 7, smu: None };
+        let s = State { mode: Mode::Service, port: 8085, secret: secret.clone(), step: 7, smu: None, no_gpu: false, on_demand: false, at_boot: false };
         let text = encode_state(&s, fake_protect).expect("encoded");
         assert!(!text.contains(&secret), "{text}");
         assert!(text.contains("\"mode\": \"service\"") && text.contains("\"step\": 7"));
@@ -1322,12 +1404,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_laptops_second_graphics_card_may_sleep() {
+        assert!(reads_gpus(false) && !reads_gpus(true));
+        let secret = "cd".repeat(32);
+        assert!(service_config_xml(8085, &secret, reads_gpus(true)).contains("<add key=\"gpuMenuItem\" value=\"false\" />"));
+        // A record of an earlier version says nothing about it: LHM reads the cards there.
+        let own = State { mode: Mode::Service, port: 8085, secret, step: 0, smu: None, no_gpu: true, on_demand: true, at_boot: false };
+        let text = encode_state(&own, |b| Some(b.to_vec())).expect("text");
+        assert_eq!(decode_state(&text, |b| Some(b.to_vec())), Some(own.clone()));
+        let old = encode_state(&State { no_gpu: false, on_demand: false, ..own.clone() }, |b| Some(b.to_vec())).expect("text");
+        assert!(!old.contains("no_gpu") && !decode_state(&old, |b| Some(b.to_vec())).expect("a state").no_gpu);
+    }
+
     // ---- what the elevated step writes
 
     #[test]
     fn lhms_settings_turn_the_web_server_on_with_a_password_and_no_window_or_tray_icon() {
         let secret = "ab".repeat(32);
-        let xml = service_config_xml(8085, &secret);
+        let xml = service_config_xml(8085, &secret, true);
         assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?>"));
         assert!(xml.contains("<configuration>") && xml.contains("<appSettings>") && xml.trim_end().ends_with("</configuration>"));
         for line in [
@@ -1338,6 +1433,7 @@ mod tests {
             &format!("<add key=\"authenticationPassword\" value=\"{secret}\" />"),
             "<add key=\"startMinMenuItem\" value=\"true\" />",
             "<add key=\"minTrayMenuItem\" value=\"false\" />",
+            "<add key=\"gpuMenuItem\" value=\"true\" />",
             "<add key=\"nicMenuItem\" value=\"false\" />",
             "<add key=\"fanControllerMenuItem\" value=\"false\" />",
         ] {
@@ -1349,14 +1445,30 @@ mod tests {
         assert_eq!(unique.len(), keys.len());
         assert!(!xml.contains("\"True\""));
         assert!(!xml.contains("listenerIp"), "LHM cannot listen on this PC only: no address is written");
-        assert!(!keys.contains(&"cpuMenuItem") && !keys.contains(&"gpuMenuItem") && !keys.contains(&"hddMenuItem"), "what the tiles use stays on (the default)");
-        assert!(service_config_xml(9000, &secret).contains("<add key=\"listenerPort\" value=\"9000\" />"));
+        assert!(!keys.contains(&"cpuMenuItem") && !keys.contains(&"hddMenuItem"), "what the tiles use stays on (the default)");
+        assert!(service_config_xml(9000, &secret, true).contains("<add key=\"listenerPort\" value=\"9000\" />"));
         assert!(!is_legacy_config(&xml), "never mistaken for the old set-up");
     }
 
     #[test]
-    fn the_task_runs_as_system_at_boot_without_a_time_limit() {
-        let xml = task_xml();
+    fn the_task_starts_with_pulsetray_and_at_boot_only_where_that_was_refused() {
+        for (own, boot) in [(task_xml(false), task_xml(true)), (helper_task_xml(false), helper_task_xml(true))] {
+            assert!(own.contains("<Triggers />") && !own.contains("Trigger>"), "nothing starts it but PulseTray");
+            assert!(own.contains("<SecurityDescriptor>D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;IU)</SecurityDescriptor>"));
+            assert!(own.contains("<AllowStartOnDemand>true</AllowStartOnDemand>"));
+            assert!(boot.contains("<BootTrigger>\n      <Enabled>true</Enabled>") && !boot.contains("SecurityDescriptor"));
+        }
+        // nobody but SYSTEM and administrators may write: what runs as SYSTEM cannot be changed
+        assert!(!TASK_ACCESS.contains("GA") && !TASK_ACCESS.contains("GW") && TASK_ACCESS.matches("FA;;;").count() == 2);
+        let zip = Path::new(r"C:\x\p.zip");
+        let secret = "0123456789abcdef".repeat(4);
+        let s = script(&Plan { at_boot: true, ..plan(zip, None, &secret) }).expect("a script");
+        assert!(s.contains(&b64(&task_xml(true))) && s.contains(&b64(&helper_task_xml(true))));
+    }
+
+    #[test]
+    fn the_task_runs_as_system_without_a_time_limit() {
+        let xml = task_xml(false);
         let doc = xml.replace("encoding=\"UTF-16\"", "encoding=\"UTF-8\"");
         let mut reader = quick_xml::Reader::from_str(&doc);
         let mut depth = 0i32;
@@ -1370,7 +1482,6 @@ mod tests {
         }
         assert_eq!(depth, 0);
         for part in [
-            "<BootTrigger>",
             "<UserId>S-1-5-18</UserId>",
             "<RunLevel>HighestAvailable</RunLevel>",
             "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
@@ -1388,7 +1499,7 @@ mod tests {
     }
 
     fn plan<'a>(zip: &'a Path, legacy: Option<&'a Path>, secret: &'a str) -> Plan<'a> {
-        Plan { action: Action::Install, zip: Some(zip), legacy, port: 8085, secret, helper: None, helper_sha: "" }
+        Plan { action: Action::Install, zip: Some(zip), legacy, port: 8085, secret, helper: None, helper_sha: "", gpus: true, at_boot: false }
     }
 
     /// The base64 value a script line carries.
@@ -1419,9 +1530,9 @@ mod tests {
         assert!(!s.contains("D'Arc") && !s.contains("Öğrenci") && !s.contains(&secret));
         let config = s.lines().find(|l| l.contains("[Convert]::FromBase64String('") && l.contains("LibreHardwareMonitor.config")).expect("the settings line");
         let config64 = config.split("FromBase64String('").nth(1).and_then(|r| r.split('\'').next()).expect("base64");
-        assert_eq!(unb64(config64), service_config_xml(8085, &secret));
+        assert_eq!(unb64(config64), service_config_xml(8085, &secret, true));
         let task64 = s.lines().find(|l| l.contains("$xml = (Text64 '")).and_then(|l| l.split('\'').nth(1)).expect("the task line");
-        assert_eq!(unb64(task64), task_xml());
+        assert_eq!(unb64(task64), task_xml(false));
         // nothing but the six places changes between runs
         let other = script(&plan(Path::new(r"D:\t.zip"), None, &"ef".repeat(32))).expect("a script");
         let differ: Vec<(&str, &str)> = s.lines().zip(other.lines()).filter(|(a, b)| a != b).collect();
@@ -1439,7 +1550,7 @@ mod tests {
         assert_eq!(unb64(value_of(&s, "helperFrom")), exe.to_str().expect("text"));
         assert!(s.contains(&format!("$helperSha = '{sha}'")) && !s.contains("Öğrenci"));
         let tasks: Vec<String> = s.lines().filter(|l| l.contains("$xml = (Text64 '")).map(|l| unb64(l.split('\'').nth(1).expect("base64"))).collect();
-        assert_eq!(tasks, [task_xml(), helper_task_xml()]);
+        assert_eq!(tasks, [task_xml(false), helper_task_xml(false)]);
         // without a helper (another CPU): nothing is copied and an old helper task goes
         let none = script(&plan(zip, None, &secret)).expect("a script");
         assert_eq!(unb64(value_of(&none, "helperFrom")), "");
@@ -1469,9 +1580,8 @@ mod tests {
 
     #[test]
     fn the_helpers_task_is_lhms_with_its_own_exe_and_switch() {
-        let xml = helper_task_xml();
+        let xml = helper_task_xml(false);
         for part in [
-            "<BootTrigger>",
             "<UserId>S-1-5-18</UserId>",
             "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
             "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
@@ -1482,7 +1592,7 @@ mod tests {
             assert!(xml.contains(part), "{part}");
         }
         // everything but the name, the description and the action is LHM's
-        let lhm = task_xml();
+        let lhm = task_xml(false);
         let without = xml.replace("\n      <Arguments>--sensor-smu</Arguments>", "");
         assert_eq!(without.lines().count(), lhm.lines().count(), "the one <Arguments> line");
         let differ: Vec<(&str, &str)> = lhm.lines().zip(without.lines()).filter(|(a, b)| a != b).collect();
@@ -1524,7 +1634,7 @@ mod tests {
         }
         assert!(script(&plan(zip, Some(Path::new(r"c:\users\x\appdata\local\librehardwaremonitor\librehardwaremonitor.exe")), &secret)).is_ok());
         // removing needs neither a package nor a password
-        let rm = script(&Plan { action: Action::Remove, zip: None, legacy: None, port: 0, secret: "", helper: Some(Path::new(r"C:\x\PulseTray.exe")), helper_sha: "" })
+        let rm = script(&Plan { action: Action::Remove, zip: None, legacy: None, port: 0, secret: "", helper: Some(Path::new(r"C:\x\PulseTray.exe")), helper_sha: "", gpus: false, at_boot: false })
             .expect("a script");
         assert_eq!(unb64(value_of(&rm, "helperFrom")), "", "removing copies nothing");
         assert!(rm.contains("$action = 'remove'"));

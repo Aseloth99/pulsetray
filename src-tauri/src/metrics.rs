@@ -850,6 +850,7 @@ impl Sampler {
         let tried = crate::lhmsetup::smu_tried();
         let smu = if c.sensors.status == crate::lhm::Status::Off { crate::smu::Read::default() } else { crate::smu::read(tried) };
         (c.sensors.smu, c.sensors.smu_why, c.sensors.smu_tried) = (smu.state, smu.why, tried && !smu.state.is_empty());
+        c.sensors.gpu_awake = c.sensors.install == crate::lhm::Install::Service && crate::lhmsetup::keeps_gpu_awake(has_battery());
         c.cpu_limiters = crate::cpulimit::merge(crate::cpulimit::merge(smu.limiters, c.sensors.sensors.cpu_limits), ext.limiters);
         // Every tick: the memory chart's page-file line is part of the history.
         c.pagefile = crate::procs::pagefile();
@@ -1072,6 +1073,11 @@ fn normalize_rate(rate: i32, charging: bool, plugged: bool) -> i32 {
     } else {
         rate
     }
+}
+
+/// Does this PC run on a battery (a laptop)?
+pub fn has_battery() -> bool {
+    read_battery(None).present
 }
 
 #[cfg(windows)]

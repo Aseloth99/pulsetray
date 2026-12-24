@@ -78,6 +78,10 @@ PulseTray sits in the tray and costs next to nothing until you open it. A click 
 - **Styles** (Settings > Appearance): *Neumorphic* (default, soft embossed surfaces) or *Glassmorphic* (frosted panels over a gentle gradient). The window is transparent, so the blur only blurs what the page itself draws, not your desktop; therefore the glass background is a static gradient inside the page, and the gauge and the tray menu use an opaque glass-look fill. Unknown stored values fall back to Neumorphic.
 - **Language:** Auto (follows the system language), TR · Türkçe or US · English.
 
+### Why Is It Slow?
+
+In the tray menu and at the top of the panel. It measures for 5 seconds and names what most likely holds the PC back: memory running out, a processor at full load or slowed down by heat, a lagging disk, a drive that is nearly full, a busy graphics card and so on, with the apps behind each cause, which can be ended right there. An alert (Settings > Alerts) also reports an app without a window that has kept the processor busy for 10 minutes.
+
 ### Mini Gauge and FPS
 
 A small card that stays on top of the desktop. Drag it anywhere (the position is remembered); it does not take focus and does not show in Alt+Tab; it can let clicks through (Settings > Mini Gauge > Click-Through) and hides while a full-screen game or video is in front (switchable). Opacity runs from 50 to 100 % in steps of 10 (90 % by default): at the low end, content moving behind the card (chat, video) shows through, which can look like flicker, and the labels get harder to read. FPS is shown large on top: 60 and above green, 30-59 orange, below 30 red. Next to it, the **1% low**: the average frame rate of the slowest 1% of frames over the last 20 seconds (in the same colours), which shows stutters the average hides. Theme and language follow the panel at once. Switch it on in Settings > Mini Gauge or from the tray menu.
@@ -106,7 +110,7 @@ Off by default; PulseTray works fully without it. When a tile has a value it can
 
 - downloads LibreHardwareMonitor 0.9.6 (MPL-2.0) from its official GitHub release, pinned and checked by SHA-256;
 - installs it into `Program Files\PulseTray Sensors` (readable by SYSTEM and administrators only) with one administrator prompt; if the PawnIO driver (2.0 or newer) that LibreHardwareMonitor needs is missing, its own installer opens once;
-- starts it at boot through a scheduled task that runs as SYSTEM, so it has no window and no tray icon, and asks for nothing again;
+- starts it with PulseTray and stops it when PulseTray quits, through a scheduled task that runs as SYSTEM: no window, no tray icon, no further prompt, and nothing left running; a second graphics card that Windows has put to sleep is left asleep;
 - protects its sensor page (port 8085 by default) with a random password only PulseTray knows, kept encrypted for the Windows user; the firewall is not changed.
 
 Windows' own values always come first; LibreHardwareMonitor only fills the gaps, and the values appear in the tiles they belong to. Switching Sensor Support off offers to remove everything it installed (the task, the folder, and PawnIO if it installed it). A LibreHardwareMonitor you installed yourself is never touched; if its web server is on, it is only read.
@@ -182,6 +186,7 @@ Every line on stdout is one JSON object: progress lines `{"event":"progress",...
 | `snapshot` | Everything at once: CPU (load per logical processor, clock, temperature, power), GPUs and NPUs (load, memory, temperature, clocks, fan, power), memory and commit, disks (activity, volumes, and per drive its model, temperature and NVMe health), network (speed, adapter, Wi-Fi), battery, system counts and the busiest apps. `--interval SECONDS` is the time loads and speeds are measured over (default 0.5), `--top N` the length of each top list (default 5) |
 | `watch` | The same fields again and again, one JSON line per sample, then a summary with minimum, average and maximum. `--interval SECONDS` (default 1), `--count N` (default 10; `0` runs until stopped), `--top N` (default 3) |
 | `processes` | The busiest apps, grouped by program name like the Top Apps tile, with their process ids. `--sort` takes `cpu`, `ram`, `disk` or `gpu` (default `cpu`); `--top N` (default 10; `0` lists all) |
+| `diagnose` | Why is this PC slow? Measures for a few seconds (`--seconds`) and lists what holds it back, worst first, with the apps behind it |
 | `help [command]` | Every command, option and example, as JSON |
 | `version` | The app version |
 

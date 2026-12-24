@@ -162,13 +162,13 @@ test("the health tooltip's lines with fields the drive doesn't report (null: sho
 test("the tiles show the lines only while limited, and the store keeps them a moment", () => {
   const cpu = read("src/lib/tiles/CpuTile.svelte");
   assert.match(cpu, /const limit = \$derived\(store\.limits\.cpu\?\.value \?\? store\.limits\.cpuIdle\);/);
-  assert.match(cpu, /\{#if limit && show\("limit"\)\}/);
+  assert.match(cpu, /\{#if limit && cpuViewLimited\(limit\) && show\("limit"\)\}/, "no line while nothing limits it (no \"None\" row)");
   assert.match(cpu, /value=\{cpuViewText\(limit, tr, pc\)\} title=\{cpuViewTip\(limit, tr, pc\)\} tone=\{cpuViewTone\(limit\)\}/);
   const gpu = read("src/lib/tiles/GpuTile.svelte");
   assert.match(gpu, /gpuLine\(store\.limits\.gpus\[g\.luid\]\?\.value \?\? null, g\.sensors\.limitReasons\)/, "per card");
   assert.match(gpu, /value=\{gpuLineText\(lim, tr\)\} title=\{gpuLineTip\(lim, gpu\.name, tr\)\} tone=\{limitTone\(lim\)\}/);
   assert.match(cpu, /m\.cpuLimitSource == null && show\("limit"\) \? tr\("limCpuNoSource"\) : ""/, "the hint in the power row's tooltip, never a line");
-  assert.match(gpu, /\{#if lim && show\("limit"\)\}/);
+  assert.match(gpu, /\{#if lim\?\.length && show\("limit"\)\}/, "no line while nothing limits it (no \"None\" row)");
   const disk = read("src/lib/tiles/DiskTile.svelte");
   assert.match(disk, /throttleRows = \$derived\(adv && show\("throttle"\) && !covered\("throttle"\) \? throttling : \[\]\)/);
   assert.match(disk, /\{#if show\("throttle"\) && driveThrottle\(h\)\}[\s\S]*?<span class="hsum tstate">\{tr\(THROTTLE_TEXT\[k\]\)\}<\/span>/, "in the health list, unless the row is off");
@@ -274,7 +274,7 @@ test("the wording: what limits the CPU, and when the rows appear", () => {
   assert.equal(duration(4 * 86400 + 21 * 3600, { d: "g", h: "sa", m: "dk" }), "4g 21sa");
 });
 
-// ---- the CPU's measured limit (cpulimit.rs): "At power limit · PPT 88/88 W", always there where it is measured
+// ---- the CPU's measured limit (cpulimit.rs): "At power limit" (numbers in the tooltip), always there where it is measured
 
 const clear = { pct: 100, flags: 0, reasons: [] };
 const pair = (value, limit) => ({ value, limit, pct: (value / limit) * 100 });
@@ -286,19 +286,19 @@ test("the CPU line from measured limiters: power, current, heat, none; no line w
   const v = L.cpuLimitView(clear, sample(["power"], "smu", smu()));
   assert.deepEqual(v, { reasons: ["power"], source: "smu", os: null, limiters: smu() });
   assert.equal(L.cpuViewLimited(v), true);
-  assert.equal(L.cpuViewText(v, trk, pcTr), "Güç sınırında · PPT 88/88 W");
-  assert.equal(L.cpuViewText(v, en, pcEn), "At power limit · PPT 88/88 W");
+  assert.equal(L.cpuViewText(v, trk, pcTr), "Güç sınırında");
+  assert.equal(L.cpuViewText(v, en, pcEn), "At power limit");
   assert.equal(L.cpuViewTone(v), undefined, "a power limit is normal work");
   const cur = L.cpuLimitView(clear, sample(["current"], "smu", smu({ tdc: pair(74.6, 75) })));
-  assert.equal(L.cpuViewText(cur, trk, pcTr), "Akım sınırında · TDC 75/75 A");
+  assert.equal(L.cpuViewText(cur, trk, pcTr), "Akım sınırında");
   const edc = L.cpuLimitView(clear, sample(["current"], "smu", smu({ edc: pair(150, 150) })));
-  assert.equal(L.cpuViewText(edc, en, pcEn), "At current limit · EDC 150/150 A", "the limiter closer to its limit");
+  assert.equal(L.cpuViewText(edc, en, pcEn), "At current limit");
   const heat = L.cpuLimitView(clear, sample(["thermal"], "smu", smu({ thm: pair(94.6, 95) })));
-  assert.equal(L.cpuViewText(heat, trk, pcTr), "Sıcaklık sınırında · 95/95 °C");
+  assert.equal(L.cpuViewText(heat, trk, pcTr), "Sıcaklık sınırında");
   assert.equal(L.cpuViewTone(heat), "warn");
   // HWiNFO's shares alone
   const share = L.cpuLimitView(null, sample(["power"], "smu", { ppt: { value: null, limit: null, pct: 99.6 }, source: "smu", origin: "hwinfo" }));
-  assert.equal(L.cpuViewText(share, en, pcEn), "At power limit · PPT 100%");
+  assert.equal(L.cpuViewText(share, en, pcEn), "At power limit");
   // Intel status bits: the reason without numbers
   const msr = L.cpuLimitView(null, sample(["power", "thermal"], "msr", { powerFlag: true, thermalFlag: true, source: "msr", origin: "hwinfo" }));
   assert.equal(L.cpuViewText(msr, trk, pcTr), "Güç sınırında · Sıcaklık sınırında");
@@ -309,7 +309,7 @@ test("the CPU line from measured limiters: power, current, heat, none; no line w
   assert.equal(L.cpuViewText(none, en, pcEn), "None");
   // Windows' own limit: with its share and reasons, also next to measured ones
   const os = L.cpuLimitView({ pct: 85, flags: 1, reasons: ["thermal"] }, sample(["power", "os"], "smu", smu()));
-  assert.equal(L.cpuViewText(os, en, pcEn), "At power limit · PPT 88/88 W · 85% · Heat");
+  assert.equal(L.cpuViewText(os, en, pcEn), "At power limit · 85% · Heat");
   assert.equal(L.cpuViewTone(os), "warn");
   const onlyOs = L.cpuLimitView({ pct: 60, flags: 0, reasons: ["policy"] }, sample(["os"], "os"));
   assert.equal(L.cpuViewText(onlyOs, trk, pcTr), "%60 · Güç planı / pil");

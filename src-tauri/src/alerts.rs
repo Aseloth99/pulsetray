@@ -28,7 +28,8 @@ pub struct AlertConfig {
     pub gpu_temp: u8,
     /// A drive's health verdict got worse (good -> caution -> bad).
     pub health: bool,
-    /// One app uses `hog_pct` % of the whole CPU or more for 5 minutes.
+    /// One app uses `hog_pct` % of the whole CPU or more for 5 minutes, or fills a core or more for 10 minutes
+    /// without having a window (something that got stuck, or a job nobody sees).
     pub hog: bool,
     pub hog_pct: u8,
     /// "tr" or "en": the notifications are written here (the UI may be closed when they go out).
@@ -79,6 +80,9 @@ pub const CPU_TEMP: f32 = 90.0;
 const DRIVE_TEMP: i16 = 70;
 const SUSTAIN: Duration = Duration::from_secs(30);
 const HOG_SUSTAIN: Duration = Duration::from_secs(5 * 60);
+/// An app without a window that fills at least this much of one core (%) for this long.
+const HIDDEN_CORE: f32 = 90.0;
+const HIDDEN_SUSTAIN: Duration = Duration::from_secs(10 * 60);
 /// A hogging app has to stay below the line this long before it can be reported again.
 const HOG_REARM: Duration = Duration::from_secs(2 * 60);
 
@@ -108,6 +112,10 @@ pub struct Engine {
     hog_since: HashMap<String, Instant>,
     hog_below: HashMap<String, Instant>,
     hog_fired: HashSet<String>,
+    /// Filling a core or more since (the "without a window" part of the hog alert).
+    busy_since: HashMap<String, Instant>,
+    /// Asks Windows whether these processes have a window (diagnose.rs). None: not known, nothing is said about it.
+    pub has_window: Option<fn(&[u32]) -> bool>,
     /// Drive (model + index) -> the worst status already reported, kept in `store`.
     health_seen: HashMap<String, String>,
     store: Option<PathBuf>,
@@ -272,38 +280,75 @@ impl Engine {
         // --- one app hogging the CPU for minutes (only fresh process measurements count)
         if cfg.hog && m.procs_sampled {
             let line = cfg.hog_pct as f32;
-            let above: Vec<(String, f32)> =
-                m.top_cpu.iter().filter(|p| p.cpu >= line).map(|p| (p.name.clone(), p.cpu)).collect();
-            for (name, v) in &above {
+            let above: Vec<(String, f32, &[u32])> =
+                m.top_cpu.iter().filter(|p| p.cpu >= line).map(|p| (p.name.clone(), p.cpu, p.pids.as_slice())).collect();
+            // Parts of Windows with a known job (a virus scan, an update) have no window either: nothing got stuck there.
+            let has_window = self.has_window;
+            let hidden = |name: &str, pids: &[u32]| {
+                crate::diagnose::job_of(name).is_none() && has_window.is_some_and(|ask| !ask(pids))
+            };
+            for (name, v, pids) in &above {
                 self.hog_below.remove(name);
                 let since = *self.hog_since.entry(name.clone()).or_insert(now);
                 if now.duration_since(since) >= HOG_SUSTAIN && self.hog_fired.insert(name.clone()) {
                     let app = name.trim_end_matches(".exe");
+                    let more = match (hidden(name, pids), tr) {
+                        (false, _) => "",
+                        (true, true) => " Açık bir penceresi yok, takılmış olabilir.",
+                        (true, false) => " It has no open window and may be stuck.",
+                    };
                     if tr {
                         alert(
                             "İşlemciyi Yiyen Uygulama".into(),
                             format!(
-                                "{app} 5 dakikadır işlemcinin %{:.0}'{} kullanıyor.",
+                                "{app} 5 dakikadır işlemcinin %{:.0}'{} kullanıyor.{more}",
                                 v,
                                 tr_possessive_object(v.round().max(0.0) as u64)
                             ),
                         );
                     } else {
-                        alert("An App Hogging the CPU".into(), format!("{app} has used {v:.0}% of the CPU for 5 minutes."));
+                        alert("An App Hogging the CPU".into(), format!("{app} has used {v:.0}% of the CPU for 5 minutes.{more}"));
                     }
                 }
             }
-            let gone: Vec<String> = self.hog_since.keys().filter(|k| !above.iter().any(|(n, _)| n == *k)).cloned().collect();
-            for name in gone {
-                self.hog_since.remove(&name);
-                let below = *self.hog_below.entry(name.clone()).or_insert(now);
-                if now.duration_since(below) >= HOG_REARM {
-                    self.hog_fired.remove(&name);
-                    self.hog_below.remove(&name);
+            // --- a core or more for a long time, and nothing on the screen that would explain it
+            let one_core = HIDDEN_CORE / m.cpu_cores.max(1) as f32;
+            let busy: Vec<&crate::metrics::ProcInfo> = m.top_cpu.iter().filter(|p| p.cpu >= one_core).collect();
+            self.busy_since.retain(|name, _| busy.iter().any(|p| p.name == *name));
+            for p in busy {
+                let since = *self.busy_since.entry(p.name.clone()).or_insert(now);
+                if self.has_window.is_none() || self.hog_fired.contains(&p.name) || now.duration_since(since) < HIDDEN_SUSTAIN {
+                    continue;
+                }
+                if !hidden(&p.name, &p.pids) {
+                    self.busy_since.insert(p.name.clone(), now); // someone is working with it: look again later
+                    continue;
+                }
+                self.hog_fired.insert(p.name.clone());
+                let app = p.name.trim_end_matches(".exe");
+                let cores = (p.cpu * m.cpu_cores as f32 / 100.0).round().max(1.0);
+                if tr {
+                    alert(
+                        "Arka Planda Takılmış Olabilir".into(),
+                        format!("{app} 10 dakikadır {cores:.0} çekirdeği dolduruyor, ama açık bir penceresi yok."),
+                    );
+                } else {
+                    let s = if cores > 1.0 { "s" } else { "" };
+                    alert(
+                        "Possibly Stuck in the Background".into(),
+                        format!("{app} has filled {cores:.0} CPU core{s} for 10 minutes without an open window."),
+                    );
                 }
             }
-            // A fired app that dropped out of the list entirely also re-arms after a while.
-            let quiet: Vec<String> = self.hog_fired.iter().filter(|n| !above.iter().any(|(a, _)| a == *n)).cloned().collect();
+            // Below for good: neither over the line nor filling a core.
+            let calm = |name: &str| !m.top_cpu.iter().any(|p| p.name == name && (p.cpu >= line || p.cpu >= one_core));
+            let gone: Vec<String> = self.hog_since.keys().filter(|k| !above.iter().any(|(n, ..)| n == *k)).cloned().collect();
+            for name in gone {
+                self.hog_since.remove(&name);
+            }
+            // An app that was reported (or dropped out of the list entirely) can be again once it was calm for a while.
+            self.hog_below.retain(|name, _| calm(name));
+            let quiet: Vec<String> = self.hog_fired.iter().filter(|n| calm(n)).cloned().collect();
             for name in quiet {
                 let below = *self.hog_below.entry(name.clone()).or_insert(now);
                 if now.duration_since(below) >= HOG_REARM {
@@ -498,6 +543,50 @@ mod tests {
         assert_eq!(tr_possessive_object(30), "unu");
         assert_eq!(tr_possessive_object(78), "ini");
         assert_eq!(tr_possessive_object(84), "ünü");
+    }
+
+    #[test]
+    fn an_app_stuck_without_a_window_is_reported_even_under_the_line() {
+        let min = |n: u64| Duration::from_secs(n * 60);
+        let app = |name: &str, cpu: f32| ProcInfo { name: name.into(), cpu, count: 1, pids: vec![9], ..Default::default() };
+        let (cfg, t) = (all_on(), Instant::now());
+        let mut m = base(); // 12 processors: a full core is 8.3 %
+        m.procs_sampled = true;
+        m.top_cpu = vec![app("Lumina.exe", 33.0), app("MsMpEng.exe", 20.0), app("chrome.exe", 5.0)];
+
+        // nobody can tell whether it has a window: as before, nothing under the line
+        let mut e = Engine::default();
+        e.check(&cfg, &m, &[], t);
+        assert!(e.check(&cfg, &m, &[], t + min(20)).is_empty());
+
+        let mut e = Engine { has_window: Some(|_| false), ..Default::default() };
+        assert!(e.check(&cfg, &m, &[], t).is_empty());
+        assert!(e.check(&cfg, &m, &[], t + min(9)).is_empty());
+        let a = e.check(&cfg, &m, &[], t + min(10));
+        assert_eq!(a.len(), 1, "the virus scan is no stuck app: {a:?}");
+        assert_eq!(a[0].title, "Arka Planda Takılmış Olabilir");
+        assert_eq!(a[0].body, "Lumina 10 dakikadır 4 çekirdeği dolduruyor, ama açık bir penceresi yok.");
+        assert!(e.check(&cfg, &m, &[], t + min(30)).is_empty(), "once");
+        // calm for two minutes, then stuck again
+        let busy = std::mem::take(&mut m.top_cpu);
+        e.check(&cfg, &m, &[], t + min(31));
+        e.check(&cfg, &m, &[], t + min(33));
+        m.top_cpu = busy;
+        e.check(&cfg, &m, &[], t + min(34));
+        assert_eq!(e.check(&cfg, &m, &[], t + min(44)).len(), 1);
+
+        // with a window it is somebody's work
+        let mut e = Engine { has_window: Some(|_| true), ..Default::default() };
+        e.check(&cfg, &m, &[], t);
+        assert!(e.check(&cfg, &m, &[], t + min(10)).is_empty());
+
+        // over the line: one notification, with the hint
+        let mut e = Engine { has_window: Some(|_| false), ..Default::default() };
+        m.top_cpu = vec![app("Lumina.exe", 60.0)];
+        e.check(&cfg, &m, &[], t);
+        let a = e.check(&cfg, &m, &[], t + min(5));
+        assert_eq!(a[0].body, "Lumina 5 dakikadır işlemcinin %60'ını kullanıyor. Açık bir penceresi yok, takılmış olabilir.");
+        assert!(e.check(&cfg, &m, &[], t + min(12)).is_empty(), "not reported twice in other words");
     }
 
     #[test]

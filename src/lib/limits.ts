@@ -141,35 +141,11 @@ function pairText(name: string, p: LimiterPair | null | undefined, unit: string,
   return `${name} ${pc(p.pct)}`;
 }
 
-/** The short form on the line: "PPT 88/88 W". */
-function pairShort(name: string, p: LimiterPair | null | undefined, unit: string, pc: (v: number) => string): string {
-  if (!p) return "";
-  if (p.value != null && p.limit != null) return `${name} ${Math.round(p.value)}/${Math.round(p.limit)} ${unit}`;
-  return `${name} ${pc(p.pct)}`;
-}
-
-/** The current limiter closer to its limit. */
-const currentPair = (l: Limiters | null): ["TDC" | "EDC", LimiterPair] | null => {
-  const tdc = l?.tdc ?? null;
-  const edc = l?.edc ?? null;
-  if (tdc && (!edc || tdc.pct >= edc.pct)) return ["TDC", tdc];
-  return edc ? ["EDC", edc] : null;
-};
-
-/** The line's value: "At power limit · PPT 88/88 W", "At current limit · TDC 75/75 A", Windows' "85% · Heat", "None". */
+/** The line's value: "At power limit", "At current limit", Windows' "85% · Heat", "None". */
 export function cpuViewText(v: CpuLimitView, t: (k: Key) => string, pc: (v: number) => string): string {
-  const parts: string[] = [];
-  for (const r of v.reasons) {
-    parts.push(t(CPU_MEASURED[r].label));
-    if (r === "power") parts.push(pairShort("PPT", v.limiters?.ppt, "W", pc));
-    if (r === "current") {
-      const c = currentPair(v.limiters);
-      if (c && c[1].pct >= 97) parts.push(pairShort(c[0], c[1], "A", pc));
-    }
-    if (r === "thermal" && v.limiters?.thm?.value != null && v.limiters.thm.limit != null) {
-      parts.push(`${Math.round(v.limiters.thm.value)}/${Math.round(v.limiters.thm.limit)} °C`);
-    }
-  }
+  // Only the reasons: the row is narrow ("Güç sınırında · PPT 88/88 W" was cut off), the power row above already
+  // shows the watts, and the tooltip (cpuViewTip) gives every measured limiter with its limit.
+  const parts = v.reasons.map((r) => t(CPU_MEASURED[r].label));
   if (v.os) parts.push(cpuLimitText(v.os, t, pc));
   const text = parts.filter(Boolean).join(" · ");
   return text || t("limNone");

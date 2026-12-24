@@ -2,7 +2,8 @@
  * The tray icon's right-click menu as data (routes/menu/+page.svelte draws it, tests/traymenu.test.mjs checks the order).
  *
  * The same skeleton as the other apps of the family:
- *   [Update · vX]  ·  Show / Hide  ·  Settings  ·  Theme ▸ (System, Dark, Light)  ·  --  ·  Mini Gauge  ·  --  ·  Exit
+ *   [Update · vX]  ·  Show / Hide  ·  Settings  ·  Theme ▸ (System, Dark, Light)  ·  --  ·  Mini Gauge  ·
+ *   Why Is It Slow?  ·  --  ·  Exit
  * There is deliberately no Language entry (the language is rarely changed; Settings has it). The theme list opens in
  * place (this menu is a small page of its own, not a native menu with sub-menus).
  */
@@ -18,6 +19,7 @@ export type MenuAction =
   | "theme"
   | `theme:${ThemeMode}`
   | "hud"
+  | "diagnose"
   | "quit";
 
 export type MenuRow =
@@ -72,6 +74,7 @@ export function menuRows(s: MenuState): MenuRow[] {
   }
   rows.push({ kind: "sep" });
   rows.push({ kind: "item", id: "hud", icon: "gauge", label: "hudMenu", check: s.hudOn, tone: "net" });
+  rows.push({ kind: "item", id: "diagnose", icon: "diagnose", label: "diagnose", tone: "disk" });
   rows.push({ kind: "sep" });
   rows.push({ kind: "item", id: "quit", icon: "power", label: "menuQuit", danger: true, tone: "danger" });
   return rows;

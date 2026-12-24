@@ -2,7 +2,7 @@
 //!
 //! The SMU (the CPU's power management firmware) keeps a table of its limits and the values it judges them by: the
 //! numbers Ryzen Master shows. Reading it takes a kernel driver, so a normal user process cannot: Sensor Support runs
-//! a copy of PulseTray as SYSTEM (smuhelper.rs, started at boot by its own scheduled task) that asks PawnIO's signed
+//! a copy of PulseTray as SYSTEM (smuhelper.rs, started by its own scheduled task) that asks PawnIO's signed
 //! RyzenSMU module for the table once a second and puts the few entries PulseTray needs (`FIELDS`) into a named
 //! shared-memory section that everyone can read and only SYSTEM / administrators can write (`SECTION`), with a
 //! status saying why there is no table when it cannot read one. This side only reads that section.

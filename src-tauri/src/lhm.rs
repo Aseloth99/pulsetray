@@ -141,7 +141,7 @@ pub enum Install {
     None,
     /// The visible one earlier versions put in `%LOCALAPPDATA%` (tray icon, started with an administrator prompt).
     Legacy,
-    /// The invisible one: `%ProgramFiles%`, started at boot by a scheduled task.
+    /// The invisible one: `%ProgramFiles%`, started by a scheduled task, while PulseTray runs.
     Service,
 }
 
@@ -164,6 +164,10 @@ pub struct Report {
     /// This PulseTray version set the helper up already: no update is offered again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub smu_tried: bool,
+    /// PulseTray's own set-up of an earlier version keeps this laptop's graphics card awake (lhmsetup.rs
+    /// `keeps_gpu_awake`): the update is offered. Filled in by the sampler.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gpu_awake: bool,
     #[serde(skip)]
     pub sensors: Sensors,
 }
@@ -768,6 +772,12 @@ static INSTALL: Mutex<Install> = Mutex::new(Install::None);
 static INSTALL_PROBE: Mutex<Option<fn() -> Install>> = Mutex::new(None);
 /// ... and keeps the password's step when it moved on.
 static STEP_SAVER: Mutex<Option<fn(u32)>> = Mutex::new(None);
+/// PulseTray's own LHM runs only while it is read: (start it, stop it), given by lhmsetup.rs.
+static POWER: Mutex<Option<(fn() -> bool, fn())>> = Mutex::new(None);
+/// How long after a start (or a failed one) it is started again when it still does not answer.
+const START_AGAIN: Duration = Duration::from_secs(5 * 60);
+/// How long one that was started has until it counts as missing (it needs a few seconds).
+const STARTS_WITHIN: Duration = Duration::from_secs(30);
 
 /// A lock that a panic elsewhere has poisoned still holds usable data (plain values, written in one go).
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -796,6 +806,10 @@ pub fn configure(enabled: bool, port: u16) {
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     if !enabled {
         publish(None, Status::Off, Sensors::default());
+        let power = *lock(&POWER);
+        if let Some((_, stop)) = power {
+            std::thread::spawn(stop);
+        }
         return;
     }
     publish(None, Status::Waiting, Sensors::default());
@@ -816,10 +830,11 @@ pub fn auth() -> Option<Auth> {
     lock(&AUTH).clone()
 }
 
-/// How the set-up is found on disk and how a moved-on password step is kept (lhmsetup.rs).
-pub fn set_hooks(probe: fn() -> Install, saver: fn(u32)) {
+/// How the set-up is found on disk, how a moved-on password step is kept, and how LHM starts and stops (lhmsetup.rs).
+pub fn set_hooks(probe: fn() -> Install, saver: fn(u32), start: fn() -> bool, stop: fn()) {
     *lock(&INSTALL_PROBE) = Some(probe);
     *lock(&STEP_SAVER) = Some(saver);
+    *lock(&POWER) = Some((start, stop));
 }
 
 /// Looks at the set-up again now (after a set-up step), not only at the thread's next round.
@@ -1018,11 +1033,17 @@ fn alive(generation: u64) -> bool {
     GENERATION.load(Ordering::SeqCst) == generation
 }
 
+/// Is it time to start LHM? At once the first time, then with long pauses: something may keep it from running.
+fn start_is_due(since: Option<Duration>) -> bool {
+    since.is_none_or(|t| t >= START_AGAIN)
+}
+
 fn run(generation: u64) {
     let agent = agent();
     let mut backoff = Backoff::default();
     let mut searched: Option<String> = None;
     let mut install_at: Option<Instant> = None;
+    let mut started_at: Option<Instant> = None;
     while alive(generation) {
         let asked_at = Instant::now();
         if install_at.is_none_or(|t| t.elapsed() >= INSTALL_EVERY) {
@@ -1040,6 +1061,14 @@ fn run(generation: u64) {
             Asked::Denied => (None, true),
             Asked::Failed => (None, false),
         };
+        // nothing on the port: PulseTray's own LHM is started (whatever answers, even with a refusal, is left alone)
+        if sensors.is_none() && !denied && !expected() && start_is_due(started_at.map(|t| t.elapsed())) {
+            started_at = Some(Instant::now());
+            let power = *lock(&POWER);
+            if alive(generation) && power.is_some_and(|(start, _)| start()) {
+                *lock(&EXPECTED_UNTIL) = Some(Instant::now() + STARTS_WITHIN);
+            }
+        }
         let expected = expected();
         match (backoff.step(sensors.is_some(), expected), sensors) {
             (Outcome::Fresh, Some(s)) => publish(Some(generation), Status::Ok, s),
@@ -1063,6 +1092,15 @@ fn run(generation: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_lhm_is_started_at_once_and_then_with_long_pauses() {
+        assert!(start_is_due(None));
+        assert!(!start_is_due(Some(Duration::from_secs(10))));
+        assert!(!start_is_due(Some(Duration::from_secs(299))));
+        assert!(start_is_due(Some(START_AGAIN)));
+        const { assert!(STARTS_WITHIN.as_secs() < START_AGAIN.as_secs()) };
+    }
 
     // ---- display values
 

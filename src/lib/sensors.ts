@@ -29,6 +29,8 @@ export interface SensorReport {
   smuWhy?: string;
   /** This PulseTray version set the helper up already: the update is not offered again until the next version. */
   smuTried?: boolean;
+  /** PulseTray's own set-up of an earlier version keeps this laptop's graphics card awake (lhmsetup.rs). */
+  gpuAwake?: boolean;
 }
 
 /** The line for a helper that reads nothing, by its reason. */
@@ -111,6 +113,8 @@ export function statusLine(r: SensorReport | null | undefined): SensorLine | nul
     case "waiting":
       return { key: "lhmWaiting", action: null, bad: false };
     case "ok":
+      // a laptop whose second graphics card can never sleep: before everything else, it empties the battery
+      if (install === "service" && r.gpuAwake) return { key: "lhmGpuAwake", action: "update", bad: true };
       // PulseTray's own, set up before it could read a Ryzen 9000's own limiters: setting it up again adds that
       if (install === "service" && r.smu === "missing") return { key: "lhmUpdateLimits", action: "update", bad: false };
       // the helper is there but reads nothing: why, and the update once per PulseTray version
@@ -137,7 +141,7 @@ export type OfferTile = keyof typeof OFFER_CAPS;
 /**
  * The small offer in a tile: "Install Sensor Support" where one of its values cannot be read (and the user shows
  * that value), "Switch to Invisible Mode" where the old visible set-up runs (the CPU tile only: one place is
- * enough). Never while the feature is on and working, never after it was dismissed, never on a PC where everything
+ * enough), "Update" where PulseTray's own set-up keeps a laptop's graphics card awake (the GPU tile). Never while the feature is on and working, never after it was dismissed, never on a PC where everything
  * is read without it.
  */
 export function offerKind(o: {
@@ -148,9 +152,10 @@ export function offerKind(o: {
   shown: (option: string) => boolean;
   lhmOn: boolean;
   report: SensorReport | null | undefined;
-  hidden: { install: boolean; migrate: boolean };
-}): "install" | "migrate" | null {
+  hidden: { install: boolean; migrate: boolean; awake?: boolean };
+}): "install" | "migrate" | "update" | null {
   if (o.lhmOn) {
+    if (o.tile === "gpu" && o.report?.install === "service" && o.report.gpuAwake && !o.hidden.awake) return "update";
     return o.tile === "cpu" && o.report?.install === "legacy" && !o.hidden.migrate ? "migrate" : null;
   }
   if (o.hidden.install) return null;

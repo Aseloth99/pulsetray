@@ -78,6 +78,10 @@ PulseTray tepside durur ve siz açana kadar neredeyse hiçbir şeye mal olmaz. S
 - **Tasarım** (Ayarlar > Görünüm): *Neumorfik* (varsayılan, yumuşak kabartmalı yüzeyler) ya da *Cam*: hafif bir gradyan üstünde buzlu cam paneller. Pencere şeffaf olduğundan bulanıklık yalnızca sayfanın kendi çizdiği arka planı bulanıklaştırır, masaüstünü değil; bu yüzden panelin cam arka planı sayfanın içinde statik bir gradyandır, mini gösterge ve tepsi menüsü ise opak, cam görünümlü bir dolgu kullanır. Tanınmayan kayıtlı değerler Neumorfik açılır.
 - **Dil:** Otomatik (sistem dilini izler), TR · Türkçe ya da US · English.
 
+### Neden Yavaş?
+
+Tepsi menüsünde ve panelin üstünde. 5 saniye ölçer ve bilgisayarı en çok neyin yavaşlattığını söyler: dolan bellek, tam yükteki ya da ısıdan yavaşlayan işlemci, geciken disk, dolmak üzere olan sürücü, meşgul ekran kartı ve benzerleri. Her nedenin arkasındaki uygulamaları gösterir; istenirse oradan sonlandırılır. Bir uyarı da (Ayarlar > Uyarılar) penceresi olmayan bir uygulama işlemciyi 10 dakika boyunca meşgul edince haber verir.
+
 ### Mini Gösterge ve FPS
 
 Masaüstünde her zaman üstte duran küçük bir kart. İstediğiniz yere sürüklenir (yeri hatırlanır); odak çalmaz ve Alt+Tab'da görünmez; istenirse tıklamaları geçirir (Ayarlar > Mini Gösterge > **Tıklamaları Geçir (Kilitli)**) ve tam ekran oyun ya da videoda gizlenir (kapatılabilir). Opaklık %50–100 arasında, 10'ar 10'ar seçilir (varsayılan %90): düşük değerlerde arkada kayan içerik (sohbet, video) kartın içinden görünür, titreme gibi durabilir ve yazılar zor okunur. FPS en üstte iri yazılır: 60 ve üstü yeşil, 30–59 turuncu, 30 altı kırmızı. Yanında **%1 düşük** değeri: son 20 saniyedeki karelerin en yavaş %1'inin ortalama kare hızı (aynı renklerle); ortalamanın gizlediği takılmaları gösterir. Panelde tema ya da dil değişince gösterge de anında değişir. Ayarlar > Mini Gösterge'den ya da tepsi menüsünden açılır.
@@ -106,7 +110,7 @@ Kapalı başlar; PulseTray onsuz da eksiksiz çalışır. Bir kutucuk bu bilgisa
 
 - LibreHardwareMonitor 0.9.6'yı (MPL-2.0) resmî GitHub sürümünden indirir; sürüm sabittir ve SHA-256 ile doğrulanır;
 - bir kez yönetici izni isteyerek `Program Files\PulseTray Sensors` klasörüne kurar (yalnızca SYSTEM ve yöneticiler okuyabilir); LibreHardwareMonitor'ın ihtiyaç duyduğu PawnIO sürücüsü (2.0 veya yenisi) yoksa onun kendi kurulum penceresi bir kez açılır;
-- Windows açılırken SYSTEM olarak çalışan bir zamanlanmış görevle başlatır: penceresi ve tepsi simgesi olmaz, bir daha izin istemez;
+- PulseTray'le birlikte başlatır, PulseTray kapanınca durdurur; bunu SYSTEM olarak çalışan bir zamanlanmış görevle yapar: penceresi ve tepsi simgesi olmaz, bir daha izin istemez, arkada çalışır kalmaz; Windows'un uyuttuğu ikinci bir ekran kartı uyandırılmaz;
 - sensör sayfasını (varsayılan port 8085) yalnızca PulseTray'in bildiği rastgele bir parolayla korur; parola Windows kullanıcısı için şifreli saklanır. Güvenlik duvarı değiştirilmez.
 
 Windows'un kendi değerleri her zaman önce gelir; LibreHardwareMonitor yalnızca boşlukları doldurur ve değerler ait oldukları kutucukta görünür. Sensör Desteği kapatılınca kurduğu her şeyi (görev, klasör, PawnIO'yu o kurduysa PawnIO) kaldırmayı önerir. Kendi kurduğunuz bir LibreHardwareMonitor'a dokunulmaz; web sunucusu açıksa yalnızca okunur.
@@ -182,6 +186,7 @@ stdout'taki her satır tek bir JSON nesnesidir: ilerleme satırları `{"event":"
 | `snapshot` | Hepsi bir arada: işlemci (mantıksal işlemci başına yük, saat hızı, sıcaklık, güç), ekran kartları ve NPU'lar (yük, bellek, sıcaklık, saat hızları, fan, güç), bellek ve ayrılmış bellek, diskler (etkinlik, birimler ve sürücü başına model, sıcaklık ve NVMe sağlığı), ağ (hız, bağdaştırıcı, Wi-Fi), pil, sistem sayıları ve en çok kaynak kullanan uygulamalar. `--interval SANİYE` yüklerin ve hızların ölçüldüğü süredir (varsayılan 0,5), `--top N` her listenin uzunluğu (varsayılan 5) |
 | `watch` | Aynı alanlar tekrar tekrar, her örnek için bir JSON satırı; sonunda en düşük, ortalama ve en yüksek değerlerle bir özet. `--interval SANİYE` (varsayılan 1), `--count N` (varsayılan 10; `0` durdurulana kadar sürer), `--top N` (varsayılan 3) |
 | `processes` | En çok kaynak kullanan uygulamalar, Uygulamalar kutucuğundaki gibi program adına göre gruplanmış, süreç numaralarıyla. `--sort` için `cpu`, `ram`, `disk` ya da `gpu` (varsayılan `cpu`); `--top N` (varsayılan 10; `0` hepsini listeler) |
+| `diagnose` | Bu bilgisayar neden yavaş? Birkaç saniye ölçer (`--seconds`) ve onu yavaşlatanları en önemlisinden başlayarak, arkalarındaki uygulamalarla listeler |
 | `help [komut]` | Tüm komutlar, seçenekler ve örnekler (JSON) |
 | `version` | Uygulama sürümü |
 
