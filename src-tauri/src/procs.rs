@@ -24,21 +24,24 @@ pub struct ProcNow {
     pub write: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct Raw {
-    pid: u32,
+/// One process as the system call gives it: totals since it started.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Raw {
+    pub pid: u32,
     /// The process that started it (may be gone already; pids are reused, so only a hint).
-    parent: u32,
-    name: String,
+    pub parent: u32,
+    pub name: String,
     /// Start time: with the pid it identifies a process (pids are reused).
-    create: i64,
+    pub create: i64,
     /// User + kernel time, 100 ns units.
-    cpu: u64,
-    mem: u64,
+    pub cpu: u64,
+    pub mem: u64,
     /// Bytes read since start.
-    read: u64,
+    pub read: u64,
     /// Bytes written since start.
-    write: u64,
+    pub write: u64,
+    pub threads: u32,
+    pub handles: u32,
 }
 
 #[derive(Default)]
@@ -60,6 +63,11 @@ impl ProcTable {
         let dt = now.duration_since(prev_at?).as_secs_f64();
         (dt > 0.0).then(|| rates(&raw, &prev, dt, cores))
     }
+}
+
+/// Every process right now with everything `Raw` holds.
+pub fn table_now() -> Option<Vec<Raw>> {
+    query(&mut Vec::new())
 }
 
 /// Every process right now (pid, parent, start time, name), for checks that must not trust a list that is a
@@ -191,6 +199,7 @@ fn query(_buf: &mut Vec<u64>) -> Option<Vec<Raw>> {
 // SYSTEM_PROCESS_INFORMATION, 64-bit layout (stable since Windows 7; the documented struct hides the times
 // in "Reserved1"). Each entry is followed by its thread records; NextEntryOffset jumps over them.
 const NEXT: usize = 0x00;
+const THREADS: usize = 0x04;
 const PRIVATE_WS: usize = 0x08;
 const CREATE_TIME: usize = 0x20;
 const USER_TIME: usize = 0x28;
@@ -199,6 +208,7 @@ const NAME_LEN: usize = 0x38;
 const NAME_PTR: usize = 0x40;
 const PID: usize = 0x50;
 const PARENT: usize = 0x58;
+const HANDLES: usize = 0x60;
 const WORKING_SET: usize = 0x90;
 const READ_BYTES: usize = 0xE8;
 const WRITE_BYTES: usize = 0xF0;
@@ -234,6 +244,8 @@ fn parse(b: &[u8], base: usize) -> Vec<Raw> {
                 mem: if private > 0 { private } else { u64_at(off + WORKING_SET) },
                 read: u64_at(off + READ_BYTES),
                 write: u64_at(off + WRITE_BYTES),
+                threads: u32_at(off + THREADS),
+                handles: u32_at(off + HANDLES),
             });
         }
         let next = u32_at(off + NEXT) as usize;
@@ -264,6 +276,8 @@ mod tests {
         put(&mut b, NEXT, &0x180u32.to_le_bytes());
         put(&mut b, PID, &6300u64.to_le_bytes());
         put(&mut b, PARENT, &812u64.to_le_bytes());
+        put(&mut b, THREADS, &24u32.to_le_bytes());
+        put(&mut b, HANDLES, &640u32.to_le_bytes());
         put(&mut b, CREATE_TIME, &111i64.to_le_bytes());
         put(&mut b, USER_TIME, &4_000_000u64.to_le_bytes());
         put(&mut b, KERNEL_TIME, &1_000_000u64.to_le_bytes());
@@ -284,7 +298,7 @@ mod tests {
         let b = fake_buffer();
         let raw = parse(&b, b.as_ptr() as usize);
         assert_eq!(raw.len(), 2);
-        assert_eq!(raw[0], Raw { pid: 6300, parent: 812, name: "vmmem".into(), create: 111, cpu: 5_000_000, mem: 8 << 30, read: 100, write: 50 });
+        assert_eq!(raw[0], Raw { pid: 6300, parent: 812, name: "vmmem".into(), create: 111, cpu: 5_000_000, mem: 8 << 30, read: 100, write: 50, threads: 24, handles: 640 });
         assert_eq!(raw[1].name, "çay.exe");
         assert_eq!(raw[1].mem, 4096, "falls back to the working set");
     }
@@ -300,8 +314,8 @@ mod tests {
     #[test]
     fn cpu_share_is_of_all_cores_and_a_reused_pid_starts_from_zero() {
         let now = vec![
-            Raw { pid: 1, parent: 0, name: "a".into(), create: 10, cpu: 30_000_000, mem: 0, read: 1_500, write: 500 },
-            Raw { pid: 2, parent: 0, name: "b".into(), create: 99, cpu: 1_000_000, mem: 0, read: 0, write: 0 },
+            Raw { pid: 1, parent: 0, name: "a".into(), create: 10, cpu: 30_000_000, read: 1_500, write: 500, ..Default::default() },
+            Raw { pid: 2, parent: 0, name: "b".into(), create: 99, cpu: 1_000_000, ..Default::default() },
         ];
         // pid 1 used 2 s of CPU time in 1 s on a 4-core machine = 50 % of the whole CPU; pid 2 is a new process
         // that reuses an old pid (other start time): all of its 0.1 s counts.

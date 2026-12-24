@@ -4,10 +4,10 @@
 </script>
 
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
   import { flip } from "svelte/animate";
   import { cubicOut } from "svelte/easing";
   import Tile from "../Tile.svelte";
+  import AppMenu from "../AppMenu.svelte";
   import Icon from "../Icon.svelte";
   import { ms } from "../motion.svelte";
   import { lower, tr, pcText } from "../tr";
@@ -19,33 +19,22 @@
   import { settings } from "../settings.svelte";
   import { tip } from "../tipstate.svelte";
   import { findGpu, gpuKey, gpuLabels, primaryGpu, procsOn } from "../gpus";
-  import {
-    PRIORITIES,
-    SORTS,
-    blockedKey,
-    coresForApply,
-    coresBlockedKey,
-    fallbackSort,
-    priorityKey,
-    resultKey,
-    visibleSorts,
-    type ControlInfo,
-    type ControlResult,
-    type Sort,
-  } from "../proccontrol";
-  import { ProcMenu, type ProcSub } from "../procmenu.svelte";
+  import { SORTS, fallbackSort, visibleSorts, type Sort } from "../proccontrol";
 
   let {
     m,
     adv,
     span,
     extra = 0,
+    onAll,
   }: {
     m: Metrics;
     adv: boolean;
     span: number;
     /** Rows that fit in what is left of the tile's column (the masonry works this out). */
     extra?: number;
+    /** Opens the Apps page (every app, search, details, connections). */
+    onAll?: () => void;
   } = $props();
   // Settings > Modules > Customize (advanced view): opening tab, list length, rows and the header badge.
   const show = (row: string) => !adv || settings.shown("processes", row);
@@ -62,7 +51,7 @@
   });
   function choose(id: Sort) {
     sort = id;
-    closeMenu();
+    menu?.close();
     if (settings.procTab !== id) {
       settings.procTab = id;
       settings.save();
@@ -114,7 +103,7 @@
   );
   const gpuTabLabels = $derived(gpuLabels(m.gpus));
   function chooseGpu(luid: string) {
-    closeMenu();
+    menu?.close();
     const key = gpuKey(m.gpus, luid);
     if (settings.procGpu !== key) {
       settings.procGpu = key;
@@ -139,115 +128,8 @@
 
   $effect(() => apps.request(rows));
 
-  // ---- right-click menu: open the file location, set priority / CPU cores, end the app (asks once more first)
-  const prioLabel = (id: string | null): string => {
-    const key = priorityKey(id);
-    return key ? tr(key) : "";
-  };
-  const box = new ProcMenu();
-  const menu = $derived(box.cur);
-  let menuEl = $state<HTMLElement>();
-  let menuW = $state(0);
-  let menuH = $state(0);
-  let closeTimer: ReturnType<typeof setTimeout> | undefined;
-  const menuPos = $derived.by(() => {
-    if (!menu) return { left: 0, top: 0 };
-    const margin = 8;
-    const left = Math.min(menu.x, window.innerWidth - (menuW || 200) - margin);
-    const top = menu.y + (menuH || 90) + margin > window.innerHeight ? menu.y - (menuH || 90) : menu.y;
-    return { left: Math.max(margin, left), top: Math.max(margin, top) };
-  });
-
-  function openMenu(e: MouseEvent, p: Proc) {
-    e.preventDefault();
-    clearTimeout(closeTimer);
-    // Read the current priority / cores so the submenus can show them.
-    const { id, name, pids } = box.open(p, e.clientX, e.clientY);
-    invoke<ControlInfo>("proc_control_info", { name, pids })
-      .catch((): ControlInfo => ({ priority: null, cores: [], coreCount: 0, multiGroup: false, readable: false, why: null }))
-      .then((info) => box.answer(id, info));
-  }
-  function closeMenu() {
-    clearTimeout(closeTimer);
-    box.close();
-  }
-  // ---- priority / CPU cores
-  const openSub = (sub: ProcSub) => box.openSub(sub);
-  const back = () => box.back();
-  /** Shows how an action ended, then closes; nothing when its menu is gone by now. */
-  function finish(id: number, msg: string, bad: boolean) {
-    if (box.say(id, msg, bad)) closeTimer = setTimeout(closeMenu, bad ? 2600 : 1600);
-  }
-  async function act(cmd: "set_proc_priority" | "set_proc_affinity", args: Record<string, unknown>) {
-    if (!menu) return;
-    const { id, name, pids } = menu;
-    const r = await invoke<ControlResult>(cmd, { name, pids, ...args }).catch(
-      (): ControlResult => ({ done: 0, denied: 0, failed: pids.length, own: 0, system: 0 }),
-    );
-    const { key, bad } = resultKey(r);
-    finish(id, tr(key), bad);
-  }
-  const setPriority = (id: string) => act("set_proc_priority", { priority: id });
-  // A selection of every core is sent as "all cores" (empty): the backend resets to the full mask.
-  const applyCores = () => act("set_proc_affinity", { cores: coresForApply(menu?.sel ?? [], menu?.info?.cores.length ?? 0) });
-  async function reveal() {
-    if (!menu) return;
-    const { id, pids } = menu;
-    const ok = await invoke<boolean>("reveal_app", { pids }).catch(() => false);
-    if (!ok) box.update(id, { msg: tr("appNoPath"), bad: true });
-    else if (menu?.id === id) closeMenu();
-  }
-  async function endTask() {
-    if (!menu) return;
-    if (!menu.confirm) {
-      box.update(menu.id, { confirm: true });
-      return;
-    }
-    const { id, name, pids } = menu;
-    const r = await invoke<{ ended: number; failed: number; own: number }>("end_app", { name, pids }).catch(
-      () => ({ ended: 0, failed: pids.length, own: 0 }),
-    );
-    const msg =
-      r.ended > 0 && r.failed === 0 && r.own === 0
-        ? tr("appEnded")
-        : r.ended > 0
-          ? tr("appEndedSome").replace("{n}", String(r.ended)).replace("{m}", String(r.ended + r.failed + r.own))
-          : r.own > 0 && r.failed === 0
-            ? tr("appEndOwn")
-            : tr("appEndFailed");
-    finish(id, msg, r.ended === 0);
-  }
-  function onWindowDown(e: PointerEvent) {
-    if (menu && menuEl && !menuEl.contains(e.target as Node)) closeMenu();
-  }
-  // Capture phase, so Escape closes the menu instead of hiding the whole popup; scrolling the tiles closes it too.
-  const open = $derived(menu !== null);
-  $effect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.stopImmediatePropagation();
-      e.preventDefault();
-      closeMenu();
-    };
-    window.addEventListener("keydown", onKey, true);
-    window.addEventListener("scroll", closeMenu, true);
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("scroll", closeMenu, true);
-    };
-  });
-  /** The popup's card clips its content (and contains fixed elements): the menu lives on <body> instead. */
-  function portal(node: HTMLElement) {
-    document.body.appendChild(node);
-    return { destroy: () => node.remove() };
-  }
-  $effect(() => () => clearTimeout(closeTimer));
+  let menu = $state<AppMenu>();
 </script>
-
-<!-- Not on resize: the popup re-fits its height whenever the list changes length. -->
-<svelte:window onpointerdown={onWindowDown} onblur={closeMenu} />
-<svelte:document onvisibilitychange={closeMenu} />
 
 <Tile
   title={tr("processes")}
@@ -284,11 +166,11 @@
       {@const info = apps.info[p.name]}
       <div
         class="row"
-        class:menu-on={menu?.name === p.name}
+        class:menu-on={menu?.openFor() === p.name}
         animate:flip={{ duration: ms(250), easing: cubicOut }}
         data-extra={i >= base ? "" : undefined}
         role="listitem"
-        oncontextmenu={(e) => openMenu(e, p)}
+        oncontextmenu={(e) => menu?.open(e, p)}
       >
         <!-- the classic tile is narrow: the "×24" counter (it would break "chrome" in two) is only in the tooltip -->
         <span class="name" use:tip={`${info?.path ?? p.name}${p.count > 1 ? ` (×${p.count})` : ""}${isVmHost(p.name) ? `\n${tr("vmHostTip")}` : ""}`}>
@@ -312,98 +194,30 @@
       </div>
     {/each}
   {/if}
+  {#if onAll}
+    <!-- below the list, not in the header: the classic tile's title has no room beside a button -->
+    <button class="all" use:tip={tr("appsAllTip")} onclick={onAll}>{tr("appsAll")}<Icon name="next" size={11} /></button>
+  {/if}
 </Tile>
 
-{#if menu}
-  <div
-    class="ctx"
-    role="menu"
-    tabindex="-1"
-    use:portal
-    bind:this={menuEl}
-    bind:clientWidth={menuW}
-    bind:clientHeight={menuH}
-    style="left:{menuPos.left}px;top:{menuPos.top}px"
-  >
-    <p class="who">{clean(menu.name)}{#if menu.count > 1}&nbsp;<em>×{menu.count}</em>{/if}</p>
-    {#if menu.msg}
-      <p class="msg" class:bad={menu.bad}>{menu.msg}</p>
-    {:else if menu.sub === "priority"}
-      <button role="menuitem" class="back" onclick={back}>
-        <Icon name="back" size={14} />
-        {tr("appPriority")}
-      </button>
-      {@const blocked = blockedKey(menu.info)}
-      {#if blocked}
-        <p class="msg bad">{tr(blocked)}</p>
-      {:else}
-        {#each PRIORITIES as [id, key] (id)}
-          <button role="menuitemradio" aria-checked={menu.info?.priority === id} class="pick" onclick={() => setPriority(id)}>
-            <span class="dot" class:on={menu.info?.priority === id}></span>
-            {tr(key)}
-          </button>
-        {/each}
-      {/if}
-    {:else if menu.sub === "cores"}
-      <button role="menuitem" class="back" onclick={back}>
-        <Icon name="back" size={14} />
-        {tr("appCores")}
-      </button>
-      {@const blocked = coresBlockedKey(menu.info)}
-      {#if !menu.info}
-        <p class="msg">{tr("ctrlReading")}</p>
-      {:else if blocked}
-        <p class="msg bad">{tr(blocked)}</p>
-      {:else}
-        <div class="cores" role="group">
-          {#each menu.info.cores as c (c.index)}
-            <button
-              type="button"
-              class="core"
-              class:on={menu.sel.includes(c.index)}
-              aria-pressed={menu.sel.includes(c.index)}
-              use:tip={tr("coreNum").replace("{n}", String(c.index))}
-              onclick={() => box.toggleCore(c.index)}
-            >
-              {c.index}
-            </button>
-          {/each}
-        </div>
-        {#if menu.info.multiGroup}<p class="note">{tr("coresGroupNote")}</p>{/if}
-        <div class="corebtns">
-          <button type="button" class="ghost" onclick={() => box.allCores()}>{tr("coresAll")}</button>
-          <button type="button" class="apply" disabled={!menu.sel.length} onclick={applyCores}>{tr("coresApply")}</button>
-        </div>
-      {/if}
-    {:else}
-      <button role="menuitem" disabled={apps.info[menu.name] != null && !apps.info[menu.name].path} onclick={reveal}>
-        <Icon name="folder" size={14} />
-        {tr("appReveal")}
-      </button>
-      <button role="menuitem" class="sub" onclick={() => openSub("priority")}>
-        <Icon name="bolt" size={14} />
-        <span class="lbl">{tr("appPriority")}</span>
-        {#if menu.info?.priority}<em>{prioLabel(menu.info.priority)}</em>{/if}
-        <Icon name="next" size={12} />
-      </button>
-      <button role="menuitem" class="sub" onclick={() => openSub("cores")}>
-        <Icon name="cpu" size={14} />
-        <span class="lbl">{tr("appCores")}</span>
-        <Icon name="next" size={12} />
-      </button>
-      <button role="menuitem" class="danger" class:confirm={menu.confirm} onclick={endTask}>
-        <Icon name="x" size={14} />
-        {menu.confirm
-          ? menu.count > 1
-            ? tr("appEndConfirmN").replace("{n}", String(menu.count))
-            : tr("appEndConfirm")
-          : tr("appEnd")}
-      </button>
-    {/if}
-  </div>
-{/if}
+<AppMenu bind:this={menu} />
 
 <style>
+  .all {
+    display: inline-flex;
+    align-items: center;
+    align-self: center;
+    gap: 3px;
+    padding: 2px 8px;
+    margin: 1px 0 -4px;
+    border-radius: 7px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .all:hover {
+    color: var(--text);
+    background: color-mix(in srgb, var(--muted) 14%, transparent);
+  }
   .seg {
     display: flex;
     padding: 3px;
@@ -522,160 +336,5 @@
     b.io .sum {
       display: inline;
     }
-  }
-  .ctx {
-    position: fixed;
-    z-index: 90;
-    min-width: 170px;
-    max-width: 240px;
-    padding: 6px;
-    border-radius: 12px;
-    background: var(--bg);
-    box-shadow:
-      var(--raised),
-      0 0 0 1px color-mix(in srgb, var(--lo) 55%, transparent);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .who {
-    padding: 3px 8px 5px;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--muted);
-    overflow-wrap: anywhere;
-  }
-  .who em {
-    font-size: 10.5px;
-  }
-  .ctx button {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    text-align: left;
-    padding: 6px 8px;
-    border-radius: 8px;
-    font-size: 12px;
-    color: var(--text);
-  }
-  .ctx button:hover:not(:disabled),
-  .ctx button:focus-visible {
-    background: color-mix(in srgb, var(--muted) 16%, transparent);
-  }
-  .ctx button:disabled {
-    color: var(--muted);
-    opacity: 0.6;
-  }
-  .ctx button :global(svg) {
-    flex: none;
-    color: var(--disk);
-  }
-  .ctx button:disabled :global(svg) {
-    color: var(--muted);
-  }
-  .ctx button.danger {
-    color: var(--bad-text);
-  }
-  .ctx button.danger :global(svg) {
-    color: var(--danger);
-  }
-  .ctx button.confirm {
-    background: color-mix(in srgb, var(--danger) 16%, transparent);
-    font-weight: 600;
-  }
-  .msg {
-    padding: 6px 8px;
-    font-size: 12px;
-    color: var(--ok-text);
-  }
-  .msg.bad {
-    color: var(--bad-text);
-  }
-  /* a row that opens a submenu: icon, label, the current value, a chevron */
-  .ctx button.sub .lbl {
-    flex: 1;
-  }
-  .ctx button.sub em {
-    font-style: normal;
-    font-size: 10.5px;
-    color: var(--muted);
-  }
-  .ctx button.sub :global(svg):last-child {
-    color: var(--muted);
-  }
-  .ctx button.back {
-    font-weight: 600;
-    color: var(--muted);
-  }
-  .ctx button.back :global(svg) {
-    color: var(--muted);
-  }
-  /* priority: a radio-style dot shows the current one */
-  .dot {
-    flex: none;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    box-shadow: var(--inset-sm);
-  }
-  .dot.on {
-    background: var(--cpu);
-    box-shadow: none;
-  }
-  /* cores: a wrapping grid of small toggles, scrollable when there are many */
-  .cores {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    padding: 4px 2px;
-    max-height: 168px;
-    overflow-y: auto;
-  }
-  .core {
-    min-width: 26px;
-    padding: 4px 5px;
-    border-radius: 7px;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--muted);
-    box-shadow: var(--inset-sm);
-    cursor: pointer;
-    text-align: center;
-  }
-  .core.on {
-    color: var(--text);
-    background: color-mix(in srgb, var(--cpu) 26%, transparent);
-    box-shadow: var(--raised-sm);
-  }
-  .note {
-    padding: 2px 8px 0;
-    font-size: 10.5px;
-    color: var(--muted);
-  }
-  .corebtns {
-    display: flex;
-    gap: 6px;
-    padding: 6px 2px 2px;
-  }
-  .corebtns button {
-    flex: 1;
-    justify-content: center;
-    padding: 6px 8px;
-    border-radius: 8px;
-    font-size: 11.5px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .corebtns .ghost {
-    color: var(--muted);
-    box-shadow: var(--inset-sm);
-  }
-  .corebtns .apply {
-    color: var(--text);
-    box-shadow: var(--raised-sm);
-  }
-  .corebtns button:disabled {
-    opacity: 0.45;
-    cursor: default;
   }
 </style>

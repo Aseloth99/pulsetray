@@ -1,6 +1,6 @@
 [package]
 name = "pulsetray"
-version = "1.1.1"
+version = "1.2.0"
 description = "Lightweight system monitor for the Windows tray"
 license = "MIT"
 authors = ["PulseTray"]
@@ -26,7 +26,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sysinfo = "0.39.6"
 tauri-plugin-single-instance = "2.5.3"
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Performance", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_Console", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_WiFi", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Diagnostics_Etw", "Win32_System_Time", "Win32_System_TaskScheduler", "Win32_System_Variant", "Win32_System_Ole", "Wdk_Graphics_Direct3D", "Wdk_Foundation", "Wdk_System_SystemInformation", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_HiDpi", "Foundation", "Foundation_Collections", "Data_Xml_Dom", "UI_Notifications", "Networking_Connectivity"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Performance", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_Console", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_NetworkManagement_Dns", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_WiFi", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Diagnostics_Etw", "Win32_System_Time", "Win32_System_TaskScheduler", "Win32_System_Variant", "Win32_System_Ole", "Wdk_Graphics_Direct3D", "Wdk_Foundation", "Wdk_System_SystemInformation", "Wdk_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_HiDpi", "Foundation", "Foundation_Collections", "Data_Xml_Dom", "UI_Notifications", "Networking_Connectivity"] }
 wmi = { version = "0.18.4", default-features = false }
 # Sensor Support's download and its answers. (3.6 switched its default TLS crypto from ring to aws-lc-rs, a C library that
 # needs cmake to build and makes the exe bigger: stay on 3.5, like app-kit.)

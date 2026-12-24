@@ -37,6 +37,11 @@ test("no tile, chart, gauge or dialog writes its own percent sign", () => {
     "src/lib/UpdateView.svelte",
     "src/lib/Kv.svelte",
     "src/lib/Tile.svelte",
+    "src/lib/AppsView.svelte",
+    "src/lib/AppDetail.svelte",
+    "src/lib/ConnectionList.svelte",
+    "src/lib/HistoryView.svelte",
+    "src/lib/LongChart.svelte",
     "src/routes/+page.svelte",
     "src/routes/hud/+page.svelte",
   ];

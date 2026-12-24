@@ -54,6 +54,8 @@
   import BatteryHistory from "#lib/BatteryHistory.svelte";
   import DataUsage from "#lib/DataUsage.svelte";
   import DiagnoseView from "#lib/DiagnoseView.svelte";
+  import AppsView from "#lib/AppsView.svelte";
+  import HistoryView from "#lib/HistoryView.svelte";
   import { diag } from "#lib/diagnose.svelte.ts";
   import { verdict } from "#lib/diagnose.ts";
   import { primaryGpu } from "#lib/gpus.ts";
@@ -69,7 +71,10 @@
   import SettingRow from "#lib/SettingRow.svelte";
   import { FIRST_PAGE, navCompact, pageDef, type SettingsPage } from "#lib/settingspages.ts";
 
-  let view = $state<"main" | "settings" | "battery" | "data" | "diagnose" | "update">("main");
+  let view = $state<"main" | "settings" | "battery" | "data" | "diagnose" | "update" | "apps" | "history">("main");
+  /** The Apps page's tab, and the page itself (Ctrl+F puts the cursor into its search). */
+  let appsTab = $state<"apps" | "connections">("apps");
+  let appsView = $state<AppsView>();
   /** The Settings page on screen (settingspages.ts). Every visit of the popup starts again on the first one. */
   let settingsPage = $state<SettingsPage>(FIRST_PAGE);
   /** Width of the Settings area: a narrow popup keeps only the sidebar's icons. */
@@ -447,7 +452,7 @@
     invoke("popup_settled").catch(() => {});
   }
   $effect(() => {
-    if (view === "settings" || view === "battery" || view === "data" || view === "diagnose") invoke("set_popup_height", { height: 744 });
+    if (view !== "main" && view !== "update") invoke("set_popup_height", { height: 744 });
     if (view !== "main" || !masonryEl) return;
     const ro = new ResizeObserver(fit);
     ro.observe(masonryEl);
@@ -664,6 +669,23 @@
   $effect(() => {
     invoke("set_csv_log", { config: { on: settings.csvLog, every: settings.csvEvery } }).catch(() => {});
   });
+
+  // ---- Settings > General > Keep History (longhist.rs writes a line a minute)
+  $effect(() => {
+    invoke("set_long_history", { on: settings.keepHistory }).catch(() => {});
+  });
+  /** "Delete History" asks once more on the button itself. */
+  let histAsk = $state<"" | "sure" | "done">("");
+  let histTimer: ReturnType<typeof setTimeout> | undefined;
+  async function clearHistory() {
+    clearTimeout(histTimer);
+    if (histAsk !== "sure") histAsk = "sure";
+    else {
+      await invoke("clear_long_history").catch(() => {});
+      histAsk = "done";
+    }
+    histTimer = setTimeout(() => (histAsk = ""), histAsk === "sure" ? 4000 : 2000);
+  }
 
   // ---- Settings > Alerts (the backend watches the samples and sends Windows notifications)
   $effect(() => {
@@ -957,15 +979,27 @@
     };
   });
 
+  function openView(page: "battery" | "data" | "apps") {
+    if (page === "apps") appsTab = "apps";
+    view = page;
+  }
   function onKey(e: KeyboardEvent) {
     // Ctrl+, = Settings, Ctrl+Q = Exit (the tray menu's Exit: the same clean exit, so the settings are flushed).
     const shortcut = popupShortcut(e);
     if (shortcut) {
       e.preventDefault();
+      if (e.repeat) return;
       if (shortcut === "quit") invoke("quit_app");
       else if (shortcut === "settings") {
         if (view === "update") leaveUpdate();
         view = "settings";
+      } else if (shortcut === "history") {
+        if (view === "update") leaveUpdate();
+        view = "history";
+      } else if (view === "apps") appsView?.focusSearch();
+      else {
+        if (view === "update") leaveUpdate();
+        openView("apps");
       }
       return;
     }
@@ -1084,7 +1118,7 @@
 />
 
 <!-- One tile, used by the main view and by the live preview in Settings > Modules > Customize. -->
-{#snippet tileOf(id: TileId, mm: NonNullable<typeof m>, advMode: boolean, extra: number, onHistory: (page: "battery" | "data") => void)}
+{#snippet tileOf(id: TileId, mm: NonNullable<typeof m>, advMode: boolean, extra: number, onHistory: (page: "battery" | "data" | "apps") => void)}
   {#if id === "cpu"}
     <CpuTile m={mm} adv={advMode} span={1} />
   {:else if id === "memory"}
@@ -1102,7 +1136,7 @@
   {:else if id === "ping"}
     <PingTile m={mm} adv={advMode} span={1} />
   {:else if id === "processes"}
-    <ProcessesTile m={mm} adv={advMode} span={1} {extra} />
+    <ProcessesTile m={mm} adv={advMode} span={1} {extra} onAll={() => onHistory("apps")} />
   {:else if id === "wifi"}
     <WifiTile m={mm} adv={advMode} span={1} />
   {:else if id === "system"}
@@ -1169,6 +1203,9 @@
       >
         <Icon name="pin" />
       </button>
+      <button class="icon-btn" use:tip={tr("histTip")} aria-label={tr("histTitle")} onclick={() => (view = "history")}>
+        <Icon name="history" />
+      </button>
       <button class="icon-btn" use:tip={tr("diagnoseTip")} aria-label={tr("diagnose")} onclick={() => (view = "diagnose")}>
         <Icon name="diagnose" />
       </button>
@@ -1214,7 +1251,7 @@
             <div class="col">
               {#each col as id (id)}
                 <div data-tile={id} role="presentation" oncontextmenu={(e) => openTileMenu(e, id)}>
-                  {@render tileOf(id, m, adv, procExtra, (page) => (view = page))}
+                  {@render tileOf(id, m, adv, procExtra, openView)}
                 </div>
               {/each}
             </div>
@@ -1253,6 +1290,26 @@
     </header>
     <main class="settings" in:fly={viewSlide()}>
       <DiagnoseView {version} copy={copyText} />
+    </main>
+  {:else if view === "history"}
+    <header class="top" in:fade={viewIn()}>
+      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} onclick={() => (view = "main")}>
+        <Icon name="back" />
+      </button>
+      <h1 class="grow">{tr("histTitle")}</h1>
+    </header>
+    <main class="settings" in:fly={viewSlide()}>
+      <HistoryView />
+    </main>
+  {:else if view === "apps"}
+    <header class="top" in:fade={viewIn()}>
+      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} onclick={() => (view = "main")}>
+        <Icon name="back" />
+      </button>
+      <h1 class="grow">{tr("appsAll")}</h1>
+    </header>
+    <main class="settings" in:fly={viewSlide()}>
+      <AppsView {m} bind:this={appsView} bind:tab={appsTab} />
     </main>
   {:else if view === "data"}
     <header class="top" in:fade={viewIn()}>
@@ -1392,6 +1449,26 @@
                       />
                     </div>
                   {/if}
+                {/snippet}
+              </SettingRow>
+              <SettingRow icon="history" title={tr("histKeep")} desc={tr("histKeepDesc")}>
+                <button
+                  class="switch"
+                  class:on={settings.keepHistory}
+                  role="switch"
+                  aria-checked={settings.keepHistory}
+                  aria-label={tr("histKeep")}
+                  onclick={() => {
+                    settings.keepHistory = !settings.keepHistory;
+                    settings.save();
+                  }}><i></i></button
+                >
+                {#snippet body()}
+                  <div class="row choice">
+                    <button class="small-btn" class:sure={histAsk === "sure"} disabled={histAsk === "done"} onclick={clearHistory}
+                      >{tr(histAsk === "sure" ? "histClearSure" : histAsk === "done" ? "histCleared" : "histClear")}</button
+                    >
+                  </div>
                 {/snippet}
               </SettingRow>
               <SettingRow icon="folder" title={tr("csvLog")} desc={tr("csvLogDesc")} tip={tr("csvLogTip")}>
@@ -1984,6 +2061,10 @@
   }
   .upd-open:active {
     box-shadow: var(--inset-sm);
+  }
+  .small-btn.sure {
+    color: var(--bad-text);
+    font-weight: 650;
   }
   .small-btn.check {
     display: inline-flex;

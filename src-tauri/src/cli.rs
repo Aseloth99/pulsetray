@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 const PROGRAM: &str = "PulseTray.exe";
 
 /// Everything a tile can show.
-const ALL: Features = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: false, alerts: false, log: false };
+const ALL: Features = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: false, alerts: false, log: false, all_apps: false, history: false };
 
 /// How long a snapshot waits for the drive models and the Windows version (WMI, read alongside the measuring).
 const HARDWARE_WAIT: Duration = Duration::from_secs(2);

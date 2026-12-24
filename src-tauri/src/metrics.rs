@@ -168,6 +168,12 @@ pub struct Metrics {
     pub disk_health: Vec<DiskHealth>,
     // GPU / battery / Wi-Fi / processes / system
     pub gpus: Vec<GpuNow>,
+    /// `gpus` was read in this very sample, sensors included (the History page counts only such readings).
+    #[serde(skip)]
+    pub gpus_fresh: bool,
+    /// `gpus` is an old reading (nothing asked for the GPUs lately): the charts leave it out.
+    #[serde(skip)]
+    pub gpus_stale: bool,
     /// The NPUs (empty on a PC without one: the NPU tile is not shown then).
     pub npus: Vec<NpuNow>,
     pub battery: Battery,
@@ -199,6 +205,9 @@ pub struct Metrics {
     /// Sensor support (lhm.rs): whether it runs and which set-up this PC has. Its readings are not here: they
     /// fill the gaps of the values above (CPU temperature and power, the GPUs' sensors, the drives' temperatures).
     pub sensors: crate::lhm::Report,
+    /// Every app, busiest first; only while the Apps page is open (it gets the list in an event of its own).
+    #[serde(skip)]
+    pub all_apps: Option<Vec<ProcInfo>>,
 }
 
 /// What the UI currently shows. Everything that isn't on screen is simply not measured:
@@ -216,7 +225,14 @@ pub struct Features {
     pub alerts: bool,
     /// The CSV log is on (csvlog.rs): what limits the CPU is also read while the popup is closed.
     pub log: bool,
+    /// The Apps page is open: every app, on every tick (`Metrics::all_apps`).
+    pub all_apps: bool,
+    /// The history is kept (longhist.rs): the GPUs are read every 10 s even when nothing shows them.
+    pub history: bool,
 }
+
+/// A GPU reading older than this is not drawn as if it were now.
+const GPUS_STALE: Duration = Duration::from_secs(15);
 
 /// Slower-changing / costlier values, refreshed on their own cadence and reused in between.
 #[derive(Default)]
@@ -247,6 +263,9 @@ struct Cache {
     /// The CPU's limiters from Sensor Support and HWiNFO together (cpulimit.rs `merge`).
     cpu_limiters: Option<crate::cpulimit::Limiters>,
     gpus: Vec<GpuNow>,
+    /// When `gpus` was last read with its sensors, and whether that was in this sample.
+    gpus_at: Option<Instant>,
+    gpus_fresh: bool,
     npus: Vec<NpuNow>,
     /// The last answer of LibreHardwareMonitor (copied every tick, see lhm.rs).
     sensors: crate::lhm::Report,
@@ -268,6 +287,7 @@ struct Cache {
     top_npu: Vec<ProcInfo>,
     procs_sampled: bool,
     procs_gpu_fresh: bool,
+    all_apps: Option<Vec<ProcInfo>>,
     /// When the per-process GPU loads were last read.
     gpu_pids_at: Option<Instant>,
 }
@@ -310,6 +330,9 @@ pub struct Sampler {
     /// The command line only: when volume capacity and drive health were last read (`None`: not yet).
     cli_storage_at: Option<Instant>,
     cli_health_at: Option<Instant>,
+    /// The app reads volume capacity and drive health in the background (see `Slow`).
+    slow_volumes: Slow<Vec<DiskInfo>>,
+    slow_health: Slow<Vec<DiskHealth>>,
 }
 
 /// The command line reads volume capacity and file systems at most this often, the app's on-screen cadence: a
@@ -328,6 +351,58 @@ fn due(at: &mut Option<Instant>, every: Duration) -> bool {
     true
 }
 
+/// A reading that can take seconds (a sleeping hard disk that has to spin up, a network drive that is gone, a busy
+/// drive): made on a thread of its own, so a tick never waits for it. One at a time; the answer is picked up by a
+/// later tick.
+struct Slow<T>(Option<std::sync::mpsc::Receiver<T>>);
+
+impl<T: Send + 'static> Slow<T> {
+    fn start(&mut self, read: impl FnOnce() -> T + Send + 'static) {
+        if self.0.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new().spawn(move || drop(tx.send(read()))).is_ok() {
+            self.0 = Some(rx);
+        }
+    }
+
+    /// The answer, once. A reading that died without one makes room for the next.
+    fn take(&mut self) -> Option<T> {
+        let answer = self.0.as_ref()?.try_recv();
+        if !matches!(answer, Err(std::sync::mpsc::TryRecvError::Empty)) {
+            self.0 = None;
+        }
+        answer.ok()
+    }
+}
+
+/// The volumes with their size and file system, one per mount point.
+fn volumes(list: &Disks) -> Vec<DiskInfo> {
+    let mut out: Vec<DiskInfo> = Vec::new();
+    for d in list.list() {
+        let mount = d.mount_point().to_string_lossy().to_string();
+        let total = d.total_space();
+        if total == 0 || out.iter().any(|x| x.mount == mount) {
+            continue;
+        }
+        out.push(DiskInfo {
+            name: d.name().to_string_lossy().to_string(),
+            mount,
+            fs: d.file_system().to_string_lossy().to_string(),
+            kind: match d.kind() {
+                DiskKind::SSD => "SSD",
+                DiskKind::HDD => "HDD",
+                _ => "",
+            }
+            .to_string(),
+            total,
+            used: total.saturating_sub(d.available_space()),
+        });
+    }
+    out
+}
+
 /// Two drive health reads further apart than this are not compared: a drive's thermal-management time that grew
 /// between them may have grown long ago, not "now". Reads are 30 s apart on screen and 60 s in the background (with
 /// the alerts on), so those are compared; a popup opened again after a longer pause starts over instead of showing a
@@ -337,7 +412,10 @@ const HEALTH_COMPARE_MAX: Duration = Duration::from_secs(75);
 /// Reads every drive's health, and tells from the previous read (when it is recent) which drives slowed themselves
 /// down because of heat in between (diskhealth.rs `mark_throttling`).
 fn refresh_health(c: &mut Cache) {
-    let mut fresh = diskhealth::read_all();
+    keep_health(c, diskhealth::read_all());
+}
+
+fn keep_health(c: &mut Cache, mut fresh: Vec<DiskHealth>) {
     let recent = c.disk_health_at.is_some_and(|t| t.elapsed() <= HEALTH_COMPARE_MAX);
     diskhealth::mark_throttling(&mut fresh, recent.then_some(c.disk_health.as_slice()));
     c.disk_health = fresh;
@@ -588,11 +666,12 @@ impl Sampler {
         let gpus = hardware::without_npus(hardware::dxgi_gpus(), &npus);
         let nvidia_names = nvidia_names_of(&gpus);
         // The NPU tile (and its place in Settings) is known before the first counter read.
-        let cache = Cache { npus: npus_now(&npus, &HashMap::new()), ..Cache::default() };
+        let disks = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::everything());
+        let cache = Cache { npus: npus_now(&npus, &HashMap::new()), disks: volumes(&disks), ..Cache::default() };
         Self {
             sys,
             networks: Networks::new_with_refreshed_list(),
-            disks: Disks::new_with_refreshed_list_specifics(DiskRefreshKind::everything()),
+            disks,
             pdh: Pdh::new(),
             gpus,
             npus,
@@ -615,6 +694,8 @@ impl Sampler {
             top_apps: TOP_APPS,
             cli_storage_at: None,
             cli_health_at: None,
+            slow_volumes: Slow(None),
+            slow_health: Slow(None),
         }
     }
 
@@ -635,7 +716,6 @@ impl Sampler {
         let dt = now.duration_since(self.last).as_secs_f64().max(0.001);
         self.last = now;
 
-        self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
         // Re-listing the interfaces is the costly part; counters alone are enough between re-lists.
         self.networks.refresh(tick % 30 == 1);
@@ -681,7 +761,15 @@ impl Sampler {
         }
 
         self.sample_details(tick, f, visible);
+        // sysinfo's own CPU counter visits the cores one after the other and waits for its turn on each: on a PC at 100 %
+        // that took 3 to 4 seconds a tick, and the charts got gaps. Windows' counters (pdh.rs) answer in under a
+        // millisecond, so it only stands in where they are missing (their first reading has no rate yet: two ticks).
+        let counted_by_windows = self.cache.cpu_busy.is_some() && self.cache.core_busy.len() == self.sys.cpus().len();
+        if !counted_by_windows && (self.pdh.is_none() || tick > 2) {
+            self.sys.refresh_cpu_usage();
+        }
         let procs_sampled = std::mem::take(&mut self.cache.procs_sampled);
+        let all_apps = self.cache.all_apps.take();
 
         let cpus = self.sys.cpus();
         let c = &self.cache;
@@ -747,6 +835,8 @@ impl Sampler {
             phys_disks: c.phys_disks.clone(),
             disk_health: c.disk_health.clone(),
             gpus,
+            gpus_fresh: c.gpus_fresh,
+            gpus_stale: c.gpus_at.is_some_and(|t| t.elapsed() > GPUS_STALE),
             npus: c.npus.clone(),
             battery: read_battery(c.battery_detail.clone()),
             wifi: c.wifi.clone(),
@@ -766,6 +856,7 @@ impl Sampler {
             uptime_secs: System::uptime(),
             boot_time: self.boot_time,
             sensors,
+            all_apps,
         }
     }
 
@@ -784,38 +875,32 @@ impl Sampler {
         } else {
             (visible && tick % 15 == 1) || (!visible && f.alerts && tick % 30 == 1)
         };
-        let mut kind = DiskRefreshKind::nothing().with_io_usage();
-        if storage || self.cache.disks.is_empty() {
-            kind = kind.with_storage();
-        }
-        self.disks.refresh_specifics(true, kind);
-        let (mut rd, mut wr) = (0u64, 0u64);
-        let mut disks: Vec<DiskInfo> = Vec::new();
-        for d in self.disks.list() {
-            let u = d.usage();
-            rd += u.read_bytes;
-            wr += u.written_bytes;
-            let mount = d.mount_point().to_string_lossy().to_string();
-            let total = d.total_space();
-            if total == 0 || disks.iter().any(|x| x.mount == mount) {
-                continue;
+        let io = DiskRefreshKind::nothing().with_io_usage();
+        if every {
+            self.disks.refresh_specifics(true, if storage { io.with_storage() } else { io });
+            if storage {
+                self.cache.disks = volumes(&self.disks);
             }
-            disks.push(DiskInfo {
-                name: d.name().to_string_lossy().to_string(),
-                mount,
-                fs: d.file_system().to_string_lossy().to_string(),
-                kind: match d.kind() {
-                    DiskKind::SSD => "SSD",
-                    DiskKind::HDD => "HDD",
-                    _ => "",
-                }
-                .to_string(),
-                total,
-                used: total.saturating_sub(d.available_space()),
-            });
+        } else {
+            self.disks.refresh_specifics(true, io);
+            if storage || self.cache.disks.is_empty() {
+                self.slow_volumes.start(|| volumes(&Disks::new_with_refreshed_list_specifics(DiskRefreshKind::everything())));
+            }
+            if let Some(list) = self.slow_volumes.take() {
+                self.cache.disks = list;
+            }
+            // a drive that was pulled out goes at once, not with the next reading of the volumes
+            let there: HashSet<String> = self.disks.list().iter().map(|d| d.mount_point().to_string_lossy().into_owned()).collect();
+            self.cache.disks.retain(|d| there.contains(&d.mount));
+            if let Some(health) = self.slow_health.take() {
+                keep_health(&mut self.cache, health);
+            }
         }
+        let (rd, wr) = self.disks.list().iter().fold((0u64, 0u64), |(r, w), d| {
+            let u = d.usage();
+            (r + u.read_bytes, w + u.written_bytes)
+        });
         let c = &mut self.cache;
-        c.disks = disks;
         c.disk_read = if disk_stale { 0.0 } else { rd as f64 / disk_dt };
         c.disk_write = if disk_stale { 0.0 } else { wr as f64 / disk_dt };
 
@@ -869,14 +954,17 @@ impl Sampler {
         // GPU counters (hundreds of PDH instances): only if something shows them (per-app GPU: on screen only). The
         // NPU's load is in the same counters.
         let npu = f.npu && !self.npus.is_empty();
-        if (f.gpu || npu || (visible && f.processes)) && every2 {
+        let for_history = f.history && tick % if visible { 10 } else { 5 } == 0;
+        let gpu = f.gpu || for_history;
+        c.gpus_fresh = false;
+        if ((f.gpu || npu || (visible && f.processes)) && every2) || for_history {
             if let Some(p) = &self.pdh {
                 p.collect_gpu();
                 let (counters, pids, by_adapter) = p.gpus();
                 // Without an NPU every adapter is a GPU (the usual case: nothing to split).
                 let (pids, npu_pids) =
                     if self.npus.is_empty() { (pids, HashMap::new()) } else { split_pids(&by_adapter, &self.npus) };
-                if f.gpu || npu {
+                if gpu || npu {
                     let ids: HashSet<String> = counters.keys().cloned().collect();
                     let stale = gpu_list_stale(self.counter_luids.as_ref(), &ids, all_have_counters(&self.gpus, &ids));
                     if !stale {
@@ -904,6 +992,10 @@ impl Sampler {
                 c.npus = npus_now(&self.npus, &counters);
                 c.gpu_adapter_pids = adapter_pids(&self.gpus, &by_adapter);
                 c.gpu_pids_at = Some(Instant::now());
+                if gpu {
+                    c.gpus_fresh = true;
+                    c.gpus_at = c.gpu_pids_at;
+                }
                 c.gpus = self
                     .gpus
                     .iter()
@@ -924,7 +1016,7 @@ impl Sampler {
                             vram_total: g.vram_total,
                             shared_used: k.shared_used,
                             shared_total: g.shared_total,
-                            sensors: if f.gpu && worth_probing(k.usage, k.dedicated_used) {
+                            sensors: if gpu && worth_probing(k.usage, k.dedicated_used) {
                                 gpusensors::read(&g.luid, &g.name, &self.nvidia_names)
                             } else {
                                 GpuSensors::default()
@@ -954,7 +1046,7 @@ impl Sampler {
         // Process list: every 3rd tick, also in the tray (3 s apart on screen, 6 s hidden). Besides the "top apps"
         // tile it tells the charts who caused a peak, and the alerts which app hogs the CPU. One system call
         // (procs.rs); the first reading only sets the baseline.
-        if tick % 3 == 0 || every {
+        if tick % 3 == 0 || every || f.all_apps {
             let cores = self.sys.cpus().len().max(1);
             let keep = self.top_apps;
             if let Some(list) = self.procs.sample(cores) {
@@ -980,18 +1072,19 @@ impl Sampler {
                 if gpu_fresh {
                     assign_guest_gpu(&mut all, c.gpu_pids.get(&0).copied().unwrap_or(0.0));
                 }
-                let top = |key: fn(&ProcInfo) -> f64| {
+                let top = |key: fn(&ProcInfo) -> f64, keep: usize| {
                     let mut v = all.clone();
                     v.sort_by(|a, b| key(b).total_cmp(&key(a)));
                     v.truncate(keep);
                     v
                 };
-                c.top_cpu = top(|p| p.cpu as f64);
-                c.top_mem = top(|p| p.mem as f64);
-                c.top_disk = top(|p| p.disk);
-                c.top_gpu = top(|p| p.gpu as f64);
+                c.top_cpu = top(|p| p.cpu as f64, keep);
+                c.top_mem = top(|p| p.mem as f64, keep);
+                c.top_disk = top(|p| p.disk, keep);
+                c.top_gpu = top(|p| p.gpu as f64, keep);
                 c.top_gpu_by_adapter = if gpu_fresh { adapter_tops(&all, &c.gpu_adapter_pids) } else { Vec::new() };
                 c.top_npu = if gpu_fresh && !self.npus.is_empty() { npu_tops(&all, keep) } else { Vec::new() };
+                c.all_apps = f.all_apps.then(|| top(|p| p.cpu as f64 * 1e12 + p.mem as f64, usize::MAX));
                 c.procs_sampled = true;
                 c.procs_gpu_fresh = gpu_fresh;
             }
@@ -1002,7 +1095,7 @@ impl Sampler {
                 c.perf = perf_info();
             }
             if tick % 30 == 3 || !c.disk_health_read {
-                refresh_health(c);
+                self.slow_health.start(diskhealth::read_all);
             }
         }
         if !visible {
@@ -1010,9 +1103,12 @@ impl Sampler {
         }
         // Drive temperature / wear changes slowly: once on the first visible tick, then every 30 s (the command line:
         // on its first call, then every 30 s by the clock).
-        let health = if every { due(&mut self.cli_health_at, CLI_HEALTH_EVERY) } else { tick % 30 == 3 || !c.disk_health_read };
-        if health {
-            refresh_health(c);
+        if every {
+            if due(&mut self.cli_health_at, CLI_HEALTH_EVERY) {
+                refresh_health(c);
+            }
+        } else if tick % 30 == 3 || !c.disk_health_read {
+            self.slow_health.start(diskhealth::read_all);
         }
         if f.wifi && (tick % 2 == 0 || every) {
             c.wifi = wifi::read();
@@ -1281,7 +1377,7 @@ mod bench {
         let path = std::env::var("PULSETRAY_DUMP").expect("PULSETRAY_DUMP names the output file");
         let secs: usize = std::env::var("PULSETRAY_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(15);
         let mut s = Sampler::new(None);
-        let all = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: false, alerts: true, log: false };
+        let all = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: false, alerts: true, ..Default::default() };
         let mut m = s.sample(true, all);
         let mut series = Vec::new();
         for _ in 0..secs {
@@ -1307,11 +1403,61 @@ mod bench {
         }
     }
 
+    /// What a tick waits for on a busy PC: this process is held to two cores that six spinning threads fill, so the
+    /// rest of the PC stays free. `cargo test --release --lib -- --ignored --nocapture starved_parts`
+    #[test]
+    #[ignore = "timing benchmark: run with --ignored --nocapture"]
+    fn starved_parts() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessAffinityMask};
+        let all = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: true, alerts: true, ..Default::default() };
+        let mut s = Sampler::new(None);
+        s.sample(true, all);
+        let _ = unsafe { SetProcessAffinityMask(GetCurrentProcess(), 0b1100) };
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        for busy in [false, true] {
+            if busy {
+                for _ in 0..6 {
+                    let stop = stop.clone();
+                    std::thread::spawn(move || while !stop.load(Ordering::Relaxed) { std::hint::spin_loop() });
+                }
+            }
+            let mut run = |name: &str, n: u32, f: &mut dyn FnMut(&mut Sampler)| {
+                let (mut worst, mut sum) = (Duration::ZERO, Duration::ZERO);
+                for _ in 0..n {
+                    let t = Instant::now();
+                    f(&mut s);
+                    let d = t.elapsed();
+                    worst = worst.max(d);
+                    sum += d;
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                println!("{} {name:<24} avg {:>8.1} ms  worst {:>8.1} ms", if busy { "BUSY" } else { "free" }, sum.as_secs_f64() * 1e3 / n as f64, worst.as_secs_f64() * 1e3);
+            };
+            run("sample visible/all", 8, &mut |s| { s.sample(true, all); });
+            run("sample hidden", 8, &mut |s| { s.sample(false, Features { gpu: true, battery: true, ..Default::default() }); });
+            run("cpu+mem", 4, &mut |s| { s.sys.refresh_cpu_usage(); s.sys.refresh_memory(); });
+            run("networks(relist)", 4, &mut |s| s.networks.refresh(true));
+            run("networks", 4, &mut |s| s.networks.refresh(false));
+            run("disks io", 4, &mut |s| s.disks.refresh_specifics(true, DiskRefreshKind::nothing().with_io_usage()));
+            run("disks io+storage", 4, &mut |s| s.disks.refresh_specifics(true, DiskRefreshKind::nothing().with_io_usage().with_storage()));
+            run("pdh collect", 4, &mut |s| { if let Some(p) = &s.pdh { p.collect(); } });
+            run("pdh gpu", 4, &mut |s| { if let Some(p) = &s.pdh { p.collect_gpu(); let _ = p.gpus(); } });
+            run("gpu sensors", 4, &mut |s| { for g in s.gpus.clone() { let _ = gpusensors::read(&g.luid, &g.name, &s.nvidia_names); } });
+            run("battery", 4, &mut |_| { let _ = battery::read(); });
+            run("procs", 4, &mut |s| { let _ = s.procs.sample(12); });
+            run("disk health", 4, &mut |s| refresh_health(&mut s.cache));
+            run("wifi", 4, &mut |_| { let _ = wifi::present(); });
+            run("lhm+ext+smu", 4, &mut |_| { let _ = crate::extsensors::cpu(); let _ = crate::lhm::report(); });
+        }
+        stop.store(true, Ordering::Relaxed);
+    }
+
     #[test]
     #[ignore = "timing benchmark: run with --ignored --nocapture"]
     fn sample_cost() {
         let mut s = Sampler::new(None);
-        let all = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: true, alerts: true, log: false };
+        let all = Features { processes: true, gpu: true, npu: true, battery: true, wifi: true, ping: true, alerts: true, ..Default::default() };
         let none = Features::default();
         for (name, vis, f) in [
             ("hidden/no tiles", false, none),

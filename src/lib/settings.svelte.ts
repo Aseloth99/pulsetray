@@ -142,6 +142,8 @@ interface Stored {
   diskMonitor: boolean;
   /** The CSV log (csvlog.rs): off by default; seconds between rows. */
   csvLog: boolean;
+  /** The minutes on disk behind the History page (longhist.rs): on by default. */
+  keepHistory: boolean;
   csvEvery: CsvEvery;
   /** Sensor support: the values Windows does not give, read from LibreHardwareMonitor while it runs (lhm.rs).
    *  Optional and off by default: off, it is never asked. */
@@ -228,6 +230,7 @@ function defaults(): Stored {
     alerts: defaultAlerts(),
     diskMonitor: true,
     csvLog: false,
+    keepHistory: true,
     csvEvery: 5,
     lhm: false,
     lhmPort: LHM_DEFAULT_PORT,
@@ -282,6 +285,7 @@ function load(): Stored {
       alerts: cleanAlerts(raw.alerts),
       diskMonitor: raw.diskMonitor !== false,
       csvLog: raw.csvLog === true,
+      keepHistory: raw.keepHistory !== false,
       csvEvery: CSV_EVERY.includes(raw.csvEvery) ? raw.csvEvery : base.csvEvery,
       lhm: raw.lhm === true,
       lhmPort: cleanPort(raw.lhmPort),
@@ -319,6 +323,7 @@ class Settings {
   alerts = $state<AlertSettings>(defaultAlerts());
   diskMonitor = $state(true);
   csvLog = $state(false);
+  keepHistory = $state(true);
   csvEvery = $state<CsvEvery>(5);
   lhm = $state(false);
   lhmPort = $state(LHM_DEFAULT_PORT);
@@ -365,6 +370,7 @@ class Settings {
     this.alerts = s.alerts;
     this.diskMonitor = s.diskMonitor;
     this.csvLog = s.csvLog;
+    this.keepHistory = s.keepHistory;
     this.csvEvery = s.csvEvery;
     this.lhm = s.lhm;
     this.lhmPort = s.lhmPort;
@@ -418,6 +424,7 @@ class Settings {
           alerts: this.alerts,
           diskMonitor: this.diskMonitor,
           csvLog: this.csvLog,
+          keepHistory: this.keepHistory,
           csvEvery: this.csvEvery,
           lhm: this.lhm,
           lhmPort: this.lhmPort,

@@ -1,5 +1,6 @@
 mod adl;
 mod apps;
+mod appdetail;
 mod alerts;
 mod autostart;
 mod battery;
@@ -7,12 +8,14 @@ mod batteryreport;
 mod cli;
 #[cfg(test)]
 mod cli_exe_tests;
+mod connections;
 mod control;
 mod cpulimit;
 mod csvlog;
 mod datausage;
 mod diagnose;
 mod diskhealth;
+mod dnsnames;
 mod extsensors;
 mod fps;
 mod fullscreen;
@@ -23,6 +26,7 @@ mod hud;
 mod lhm;
 mod levelzero;
 mod lhmsetup;
+mod longhist;
 mod metrics;
 mod pdh;
 mod ping;
@@ -176,6 +180,10 @@ struct AppState {
     menu_trimmed: AtomicBool,
     /// Chart history, also recorded while the popup is closed (see history.rs).
     history: Mutex<History>,
+    /// The minutes on disk behind the History page (see longhist.rs).
+    long: Mutex<longhist::LongHistory>,
+    /// The Apps page is open (`apps_watch`).
+    apps_open: AtomicBool,
     /// What the tray icon shows (trayicon::Mode as u8): the logo, or a live CPU / GPU / RAM number.
     tray_mode: AtomicU8,
     /// Desktop mini gauge settings (pushed from the main window; the tray menu toggles `on`).
@@ -343,6 +351,51 @@ fn top_apps_at(state: AppStateRef<'_>, t: u64, kind: String) -> Option<TopAppsDt
     state.history.lock().unwrap().tops_at(t, &kind)
 }
 
+/// The History page: the last "6h", "24h", "7d" or "30d". `offset_min` = the local clock minus UTC.
+#[tauri::command]
+async fn long_history(app: AppHandle, range: String, offset_min: i64) -> Result<longhist::View, String> {
+    let (minutes, step) = longhist::range(&range).ok_or("range")?;
+    let state = app.state::<Arc<AppState>>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = {
+            let mut h = state.long.lock().unwrap();
+            h.flush();
+            h.folder()
+        };
+        let dir = dir.ok_or("folder")?;
+        Ok(longhist::view(&dir, now_ms(), minutes, step, offset_min.clamp(-1080, 1080)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Settings > General > Keep History.
+#[tauri::command]
+fn set_long_history(state: AppStateRef<'_>, on: bool) {
+    state.long.lock().unwrap().set_on(on);
+}
+
+#[tauri::command]
+fn clear_long_history(state: AppStateRef<'_>) {
+    state.long.lock().unwrap().clear();
+}
+
+/// The Apps page is on screen: the sampler lists every app and sends them ("apps-all").
+#[tauri::command]
+fn apps_watch(state: AppStateRef<'_>, on: bool) {
+    state.apps_open.store(on, Ordering::Relaxed);
+}
+
+#[tauri::command]
+async fn app_detail(name: String, pids: Vec<u32>) -> Result<appdetail::Detail, String> {
+    tauri::async_runtime::spawn_blocking(move || appdetail::read(&name, &pids)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn connections_list() -> Result<Vec<connections::Connection>, String> {
+    tauri::async_runtime::spawn_blocking(connections::list).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn set_alerts(state: AppStateRef<'_>, config: alerts::AlertConfig) {
     *state.alerts.lock().unwrap() = config.sanitized();
@@ -445,7 +498,7 @@ fn set_features(
     ping: bool,
 ) {
     let npu = npu.unwrap_or(false);
-    *state.features.lock().unwrap() = Features { processes, gpu, npu, battery, wifi, ping, alerts: false, log: false };
+    *state.features.lock().unwrap() = Features { processes, gpu, npu, battery, wifi, ping, alerts: false, log: false, all_apps: false, history: false };
 }
 
 #[tauri::command]
@@ -1842,6 +1895,15 @@ fn tray_alert_at(mode: trayicon::Mode, alerts: &alerts::AlertConfig) -> u32 {
 
 // ------------------------------------------------------------------ app
 
+/// Puts the calling thread ahead of ordinary programs (Task Manager does the same with its whole process).
+fn raise_thread() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Sensor Support's SMU helper (`--sensor-smu`, smuhelper.rs): a copy of PulseTray that runs as SYSTEM, reads the
@@ -1887,6 +1949,12 @@ pub fn run() {
             get_history,
             get_hardware,
             top_apps_at,
+            long_history,
+            set_long_history,
+            clear_long_history,
+            apps_watch,
+            app_detail,
+            connections_list,
             battery_history,
             diagnose,
             diagnose_stop,
@@ -2004,6 +2072,8 @@ pub fn run() {
                 menu_cursor: Mutex::new(None),
                 menu_trimmed: AtomicBool::new(false),
                 history: Mutex::new(History::default()),
+                long: Mutex::new(longhist::LongHistory::new(app.path().app_data_dir().ok().as_deref())),
+                apps_open: AtomicBool::new(false),
                 tray_mode: AtomicU8::new(trayicon::Mode::Logo.as_u8()),
                 hud: Mutex::new(hud::HudConfig::default()),
                 hud_fs_hidden: AtomicBool::new(false),
@@ -2176,7 +2246,11 @@ pub fn run() {
             // keeps going in the tray; the expensive parts, like the process list, only run on screen).
             let hud_dir = data_dir.clone();
             let alert_dir = data_dir.clone();
+            // At 100 % CPU a tick must not queue behind the busy programs: it needs some 15 ms a second. The event loop too,
+            // which every tick asks things (is the popup open, the tray icon).
+            raise_thread();
             std::thread::spawn(move || {
+                raise_thread();
                 let mut sampler = Sampler::new(data_dir);
                 let mut alert_engine = alerts::Engine::new(alert_dir.clone());
                 alert_engine.has_window = Some(diagnose::has_window);
@@ -2276,7 +2350,10 @@ pub fn run() {
                     // The CSV log has columns for the GPUs and what limits the CPU: read them in the tray too.
                     let log_cfg = *state.csv_log.lock().unwrap();
                     features.log = log_cfg.on;
-                    features.gpu |= log_cfg.on;
+                    features.all_apps = visible && state.apps_open.load(Ordering::Relaxed);
+                    // the Apps page has a GPU column
+                    features.gpu |= log_cfg.on || features.all_apps;
+                    features.history = state.long.lock().unwrap().wanted();
                     // The temperature alert needs the GPU sensors in the background too.
                     features.gpu |= alert_cfg.temp;
                     // Sensor support (LibreHardwareMonitor) is asked more often while the popup shows its values.
@@ -2356,6 +2433,10 @@ pub fn run() {
                         csv.tick(log_cfg, &m, &state.lang.lock().unwrap(), &date, &time, Instant::now());
                     }
                     state.history.lock().unwrap().push(&m);
+                    state.long.lock().unwrap().push(&m);
+                    if let Some(all) = m.all_apps.take() {
+                        let _ = handle.emit("apps-all", &all);
+                    }
                     if visible {
                         let _ = handle.emit("metrics", &m);
                     } else if hud_shown {
@@ -2386,6 +2467,7 @@ pub fn run() {
             // An ETW session outlives the process that started it: stop the FPS one first.
             if let Some(state) = handle.try_state::<Arc<AppState>>() {
                 state.fps.lock().unwrap().close();
+                state.long.lock().unwrap().flush();
             }
             // The next PulseTray takes over after an update; otherwise nothing reads the sensors any more.
             if !start::exiting_for_update() {

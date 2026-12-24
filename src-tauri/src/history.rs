@@ -147,6 +147,7 @@ impl Point {
             gpus: m
                 .gpus
                 .iter()
+                .filter(|_| !m.gpus_stale)
                 .map(|g| GpuPoint {
                     luid: intern(luids, &g.luid),
                     usage: g.usage,
@@ -407,7 +408,7 @@ mod self_cost {
         let dir = std::env::temp_dir().join(format!("pt_selfcost_{}", std::process::id()));
         let mut csv = crate::csvlog::Logger::new(Some(dir.clone()));
         let cfg = crate::csvlog::Config { on: log, every: 2 };
-        let f = Features { processes: visible, gpu: true, npu: false, battery: true, wifi: visible, ping: false, alerts: false, log };
+        let f = Features { processes: visible, gpu: true, npu: false, battery: true, wifi: visible, ping: false, alerts: false, log, all_apps: false, history: false };
         let _ = sampler.sample(visible, f);
         std::thread::sleep(every);
         let (wall, cpu) = (Instant::now(), cpu_secs());

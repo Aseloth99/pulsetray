@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { lib, read } from "./load.mjs";
@@ -31,19 +32,24 @@ test("AltGr (Ctrl+Alt on Windows) never exits: AltGr+Q types @ on a Turkish keyb
 });
 
 test("a held key counts once", () => {
-  assert.equal(popupShortcut(ctrl("q", "KeyQ", { repeat: true })), null);
-  assert.equal(popupShortcut(ctrl(",", "Comma", { repeat: true })), null);
+  // it is still the shortcut (the webview must not get a held Ctrl+F); the page acts on the first press only
+  assert.equal(popupShortcut(ctrl("f", "KeyF", { repeat: true })), "apps");
+  const page = readFileSync(new URL("../src/routes/+page.svelte", import.meta.url), "utf8");
+  assert.match(page, /if \(shortcut\) \{\s*e\.preventDefault\(\);\s*if \(e\.repeat\) return;/);
 });
 
 test("the letter the key types decides, the position only where the layout has no Latin letter", () => {
   // Turkish F layout: the Q position types "f", and "q" sits elsewhere
-  assert.equal(popupShortcut(ctrl("f", "KeyQ")), null);
+  assert.equal(popupShortcut(ctrl("f", "KeyQ")), "apps", "what is typed decides");
+  assert.equal(popupShortcut(ctrl("a", "KeyF")), null, "the F position of a Turkish F keyboard types a");
   assert.equal(popupShortcut(ctrl("q", "KeyE")), "quit");
   // Turkish Q layout: the comma is the key next to Enter, and the US comma position types "ö"
   assert.equal(popupShortcut(ctrl(",", "Backslash")), "settings");
   assert.equal(popupShortcut(ctrl("ö", "Comma")), null);
   // a Cyrillic layout: no Latin letter on the key, so its position counts
   assert.equal(popupShortcut(ctrl("й", "KeyQ")), "quit");
+  assert.equal(popupShortcut(ctrl("а", "KeyF")), "apps");
+  assert.equal(popupShortcut(ctrl("р", "KeyH")), "history");
   // the comma by position too (layouts where Ctrl changes what the key reports)
   assert.equal(popupShortcut(ctrl("б", "Comma")), "settings");
 });
@@ -53,6 +59,9 @@ test("the popup page uses them: Settings opens, Exit goes through quit_app like 
   assert.match(page, /popupShortcut\(e\)/);
   assert.match(page, /shortcut === "quit"[\s\S]{0,120}invoke\("quit_app"\)/);
   assert.match(page, /shortcut === "settings"[\s\S]{0,120}view = "settings"/);
+  // the two pages for everyday use: Ctrl+F searches (also when the page is open already), Ctrl+H opens the history
+  assert.match(page, /shortcut === "history"[\s\S]{0,120}view = "history"/);
+  assert.match(page, /view === "apps"\) appsView\?\.focusSearch\(\)/);
   // the tray menu's Exit is the same call in Rust
   const rust = read("src-tauri/src/lib.rs");
   assert.match(rust, /fn quit_app\(app: AppHandle\) \{\s*app\.exit\(0\);\s*\}/);

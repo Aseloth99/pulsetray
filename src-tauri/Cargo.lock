@@ -2776,7 +2776,7 @@ dependencies = [
 
 [[package]]
 name = "pulsetray"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "app-kit",
  "app-shell",

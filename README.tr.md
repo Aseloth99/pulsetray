@@ -29,6 +29,9 @@ PulseTray tepside durur ve siz açana kadar neredeyse hiçbir şeye mal olmaz. S
 - **Sensörler için varsayılan olarak yönetici hakkı gerekmez.** Her şey Windows'un zaten sunduğu arayüzlerden gelir (performans sayaçları, grafik çekirdeğinin performans arayüzü, sürücüsü getiriyorsa NVIDIA'nın NVML'i, WLAN API'si, pil ve depolama IOCTL'leri). İstisnalar ve Windows'un vermediği değerler için isteğe bağlı Sensör Desteği [Sensörler](#sensörler-neler-var-neler-yok) bölümünde.
 - **Panel kapalıyken de kaydedilen grafikler**, 1 saate kadar; ayrıca "Bu tepe kimdi?" (işlemci, bellek, disk ya da ekran kartı grafiğinin üzerine gelin).
 - **Mini Gösterge:** masaüstünde her zaman üstte duran küçük bir kart (FPS ve %1 düşük değeri, CPU, GPU, RAM, ağ, disk). Odak çalmaz, tam ekran uygulamalarda gizlenir.
+- **Tüm Uygulamalar** (Ctrl+F): çalışan her uygulama tek listede; arama, sıralama ve ayrıntılar: ne olduğu, sürümü, klasörü, başlangıcı, grafikleri ve her işlemin komut satırı.
+- **Bağlantılar:** hangi uygulama hangi siteye ya da adrese bağlı, bilgisayarınızda hangi portlar açık ve ağdaki başkaları oraya ulaşabilir mi.
+- **Geçmiş** (Ctrl+H): işlemci, bellek, ekran kartı, sıcaklık, ağ, disk, güç ve pilin son 6 saati, 24 saati, 7 ve 30 günü; her anda en çok kullanan uygulamayla. Yeniden başlatınca silinmez, bilgisayarınızda kalır.
 - **Veri kullanımı:** son 31 günün gün gün indirme ve yüklemesi, bu ay ve son 30 gün; son 1 saatte, bugün ya da son 30 günde ağı hangi uygulamaların kullandığı, Windows'un kendi kayıtlarından (yönetici hakkı gerekmez).
 - **İsteğe bağlı uyarılar**, Windows bildirimi olarak (disk dolmak üzere, bellek sınıra yaklaştı, yüksek sıcaklık, disk sağlığı kötüleşti, bir uygulama işlemciyi yiyor).
 - **Tepsi ekstraları:** tepsi simgesi olarak canlı işlemci, ekran kartı ya da RAM yüzdesi veya işlemci ya da ekran kartı sıcaklığı, canlı değerlerle ipucu ve temaya uyan sağ tık menüsü.
@@ -73,6 +76,9 @@ PulseTray tepside durur ve siz açana kadar neredeyse hiçbir şeye mal olmaz. S
 - **Disk sağlığı:** NVMe disklerde yönetici hakkı gerekmeden sağlık durumu (İyi / Dikkat / Kötü), sıcaklık, ömür kullanımı, yazılan veri ve çalışma saati; SATA disklerde destekleniyorsa sıcaklık. Disk kutucuğunun başlığında en sıcak disk de gösterilebilir.
 - **Veri kullanımı sayfası** (Ağ kutucuğundaki saat simgesi): bugün, bu ay ve son 30 gün; son 31 günün her günü için bir çubuk; son 1 saatte, bugün ya da son 30 günde ağı kullanan uygulamalar. Günler PulseTray'in kendi sayacıdır (Ağ kutucuğundaki "Bugün"); PulseTray'in saymadığı önceki günler ve yalnızca bir kısmını saydığı bir gün (kurulduğu gün, geç açıldığı bir gün; Windows belirgin biçimde daha fazlasını gördüyse) Windows'un veri kullanımı kayıtlarından gelir (Ayarlar > Ağ ve İnternet > Veri kullanımı), Windows bunları PulseTray çalışsa da çalışmasa da her ağ için tutar. Uygulama listesi Windows'un kendi kaydıdır, en çok bir dakika geriden gelir; Windows'un bir uygulamaya bağlayamadığı trafik (çoğunlukla WSL gibi bir sanal makine) ayrıca gösterilir. Yalnızca sayfa açıkken okunur.
 - **İşlemciyi ve ekran kartını neyin sınırladığı:** işlemcinin sınırlayıcıları (güç, akım, sıcaklık) bir kaynak ölçtüğünde (Windows, açık bir HWiNFO ya da Ryzen 9000'de Sensör Desteği'nin yardımcısı); ekran kartının nedenleri NVIDIA (NVML), AMD (ADL) ya da Intel (Level Zero) sürücüsünden. Ölçen bir kaynak yoksa satır görünmez: hiçbir zaman tahmin edilmez.
+- **Tüm Uygulamalar** (Ctrl+F ya da Uygulamalar kutucuğunun altındaki bağlantı): imleç listenin üstündeyken satırlar yer değiştirmez; arama klasörü ve işlem numarasını da bulur. Liste yalnızca sayfa açıkken ölçülür.
+- **Bağlantılar** (Tüm Uygulamalar'ın ikinci sekmesi) Windows'un bağlantı tablosunu okur, trafiğin kendisine bakmaz. Site adları Windows'un kendi DNS önbelleğinden gelir, ağa bir şey sorulmaz; kendi sorgusunu yapan uygulamalarda (güvenli DNS kullanan tarayıcılar) yalnızca adres görünür. Bilgisayarın içindeki bağlantılar istenene kadar gizlidir.
+- **Geçmiş** (Ctrl+H ya da başlıktaki saat simgesi): uygulamanın veri klasörüne dakikada bir satır, 30 gün için yaklaşık 4 MB. Bilgisayarın kapalı ya da uykuda olduğu zamanlar taralı görünür, sıfır gibi çizilmez. Ayarlar > Genel > **Geçmişi Tut** kapatır ya da siler.
 - **CSV günlüğü** (Ayarlar > Genel, varsayılan kapalı): 2, 5 ya da 30 saniyede bir satır, `Belgeler\PulseTray Logs\PulseTray YYYY-AA-GG.csv` dosyasına (UTF-8, virgülle ayrılmış, başlıklar uygulamanın dilinde): işlemci yükü, hızı, sıcaklığı, gücü ve onu neyin sınırladığı, RAM, ayrılan bellek, her ekran kartının yükü, sıcaklığı, gücü, hızı, belleği ve sınırı, disk ve ağ hızları, pil, FPS ve %1 düşük değeri. Ölçülmeyen değer boş hücredir. Günün dosyası Excel'de açıkken satırlar bir sonrakine yazılır (`PulseTray YYYY-AA-GG (2).csv`). 30 günden eski günlükler silinir (yalnızca PulseTray'in kendi yazdıkları, bugünden sonraki bir tarihi taşıyan asla).
 - **Tepsi simgesi** (Ayarlar > Görünüm): logo, canlı işlemci, ekran kartı veya RAM yüzdesi ya da işlemci veya ekran kartı sıcaklığı (°C; sıcaklık uyarısının eşiğine 10 °C kala kare turuncuya, eşikte kırmızıya döner). Ölçülen sıcaklık yoksa logo kalır. **Tepsi menüsü** (sağ tık): güncelleme varsa en üstte **Güncelle · vX**; **Göster** (panel iğneli ve açıksa **Gizle**), **Ayarlar**, **Tema** (Sistem, Koyu, Açık; panelin, mini göstergenin ve menünün temasını anında değiştirir), **Mini Gösterge** (açıksa işaretli), **Çıkış**. Simgeye tek tıklamak paneli açar ya da kapatır.
 - **Tasarım** (Ayarlar > Görünüm): *Neumorfik* (varsayılan, yumuşak kabartmalı yüzeyler) ya da *Cam*: hafif bir gradyan üstünde buzlu cam paneller. Pencere şeffaf olduğundan bulanıklık yalnızca sayfanın kendi çizdiği arka planı bulanıklaştırır, masaüstünü değil; bu yüzden panelin cam arka planı sayfanın içinde statik bir gradyandır, mini gösterge ve tepsi menüsü ise opak, cam görünümlü bir dolgu kullanır. Tanınmayan kayıtlı değerler Neumorfik açılır.
@@ -160,6 +166,8 @@ npm run tauri dev
 | Başlık: iğne simgesi (**Üstte Tut**) | paneli açık tutar; sürüklenir ve yeniden boyutlanır |
 | Başlık: güneş / ay simgesi | hızlı açık / koyu geçişi (Sistem seçimi Ayarlar'da kalır) |
 | Başlık: dişli simgesi | Ayarlar |
+| Başlık: saat simgesi ya da **Ctrl+H** | Geçmiş |
+| **Ctrl+F** ya da Uygulamalar'ın altındaki bağlantı | aramalı Tüm Uygulamalar; ikinci sekmesi Bağlantılar |
 | Grafiğin üzerine gelin | o anki değer ve tepede en çok kullanan uygulamalar |
 | Uygulamalar'da bir uygulamaya sağ tıklayın | dosya konumunu aç, görevi sonlandır |
 
@@ -260,6 +268,9 @@ pulsetray/
 |---|---|
 | `lib.rs`, `main.rs` | uygulama durumu, pencereler, tepsi, genel kısayol, tüm Tauri komutları ve olayları |
 | `metrics.rs` | örnekleyici: işlemci, bellek, diskler, ağ, pil, ekran kartı, Wi-Fi, işlemler tek bir `Metrics` görüntüsünde |
+| `connections.rs`, `dnsnames.rs` | Bağlantılar sekmesi: TCP ve UDP tabloları ile işlemleri, DNS önbelleğinden site adları |
+| `appdetail.rs` | Tüm Uygulamalar sayfasında bir uygulamanın ayrıntıları |
+| `longhist.rs` | Geçmiş sayfası: diskte dakikada bir satır, 30 gün |
 | `pdh.rs`, `procs.rs` | performans sayaçları (ekran kartı, disk etkinliği) ve tek sistem çağrısıyla işlem başına işlemci, bellek, disk |
 | `gpusensors.rs`, `battery.rs`, `diskhealth.rs`, `wifi.rs` | ekran kartı hızları, sıcaklık, fan, güç; pil kapasitesi ve gücü; disk sağlığı; Wi-Fi |
 | `extsensors.rs` | çalışan MSI Afterburner / HWiNFO'dan (paylaşımlı bellekleri) işlemci sıcaklığı ve gücü |

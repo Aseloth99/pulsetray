@@ -54,7 +54,7 @@
     bytes = false,
     floor = 1,
     detail = false,
-    gapMs = 8000,
+    gapMs = 30_000,
     label,
     pick,
     who,
@@ -77,7 +77,8 @@
     /** Advanced view: grid lines, the scale and the peak above the chart. */
     detail?: boolean;
     /** A longer pause between samples (the PC slept, measuring stopped) leaves the stretch empty instead of drawing a
-     * bridge. A busy PC can delay a sample by a few seconds; that is no reason to break the line. */
+     * bridge. A sample that comes late (a very busy PC) is no reason to break the line: rates are measured over the
+     * whole time since the one before, so nothing is missing in between. */
     gapMs?: number;
     /** What the series is ("RAM", "Sanal bellek", "Sıcaklık"...): shown before the scale in `detail`, in the series
      *  colour — a tile that can chart several things otherwise said only "100%". */

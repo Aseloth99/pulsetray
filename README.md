@@ -29,6 +29,9 @@ PulseTray sits in the tray and costs next to nothing until you open it. A click 
 - **No administrator rights for the sensors by default.** Everything comes from interfaces Windows already offers (performance counters, the graphics kernel's performance interface, NVIDIA's NVML when the driver ships it, the WLAN API, battery and storage IOCTLs). The exceptions, and the optional Sensor Support for values Windows does not provide, are in [Sensors](#sensors-what-is-there-what-is-not).
 - **Charts that also cover the time the panel was closed**, up to one hour, plus "who caused that peak?" (hover a CPU, memory, disk or GPU chart).
 - **Mini Gauge:** a small always-on-top card on the desktop with FPS (and its 1% low), CPU, GPU, RAM, network and disk. It never takes focus and hides during full-screen apps.
+- **All Apps** (Ctrl+F): every running app in one list with search, sorting and details: what it is, version, folder, start time, charts, and each process with its command line.
+- **Connections:** which app is connected to which site or address, which ports are open on your PC, and whether others on the network can reach them.
+- **History** (Ctrl+H): the last 6 hours, 24 hours, 7 and 30 days of CPU, memory, GPU, temperature, network, disk, power and battery, with the app that used the most at each moment. It survives restarts and stays on your PC.
 - **Data usage:** download and upload per day for the last 31 days, this month and the last 30 days, and which apps used the network in the last hour, today or the last 30 days, from Windows' own records (no administrator rights).
 - **Opt-in alerts** as Windows notifications (disk nearly full, memory near its limit, high temperature, worsening drive health, an app hogging the CPU).
 - **Tray extras:** a live CPU, GPU or RAM percentage, or the CPU or GPU temperature, as the tray icon, a tooltip with live values, and a themed right-click menu.
@@ -64,6 +67,9 @@ PulseTray sits in the tray and costs next to nothing until you open it. A click 
 - **Battery history** comes from Windows' own battery report (`powercfg /batteryreport /xml`, no administrator needed): how the battery's health developed since the first record, screen-on time on battery and on AC for up to the last 14 days (Windows keeps older days per week, so there can be fewer days; the header says how many), and the charge level of the last days.
 - **Data usage page** (the clock icon on the Network tile): today, this month and the last 30 days, a bar per day for the last 31 days, and the apps that used the network in the last hour, today or the last 30 days. Days are PulseTray's own count (the Network tile's "Today"); days before PulseTray counted, and a day it counted only part of (the day it was set up, a late start) when Windows saw clearly more, come from Windows' data usage records (Settings > Network & internet > Data usage), which Windows keeps per network whether PulseTray runs or not. The app list is Windows' own record, up to a minute behind; traffic Windows cannot tie to an app (most often a virtual machine such as WSL) is shown as such. Read only while the page is open.
 - **What limits the CPU and the GPU:** the CPU's limiters (power, current, temperature) when a source measures them (Windows, a running HWiNFO, or Sensor Support's helper on Ryzen 9000); the GPU's reasons from the NVIDIA (NVML), AMD (ADL) or Intel (Level Zero) driver. Without a measured source the row is not shown: it is never estimated.
+- **All Apps** (Ctrl+F, or the link under the Top Apps tile): rows hold still while the pointer is over the list; the search also finds folders and process IDs. The list is measured only while the page is open.
+- **Connections** (second tab of All Apps) reads Windows' connection table, never the traffic itself. Site names come from Windows' own DNS cache, so nothing is asked over the network; apps that do their own lookups (browsers with secure DNS) show plain addresses. Connections inside the PC are hidden until you ask for them.
+- **History** (Ctrl+H, or the clock in the header): one line a minute in the app's data folder, about 4 MB for 30 days. Times when the PC was off or asleep are hatched, never drawn as zero. Settings > General > **Keep History** turns it off or deletes it.
 - **CSV log** (Settings > General, off by default): one row every 2, 5 or 30 seconds in `Documents\PulseTray Logs\PulseTray YYYY-MM-DD.csv` (UTF-8, comma-separated, header in the app's language): CPU load, clock, temperature, power and what limits it, RAM, committed memory, every GPU's load, temperature, power, clock, memory and limits, disk and network rates, battery, FPS and its 1% low. A value that is not measured is an empty cell. While Excel has the day's file open, rows go to the next one (`PulseTray YYYY-MM-DD (2).csv`). Logs older than 30 days are deleted (only PulseTray's own, never one dated after today).
 - **Quick switch:** in Advanced view, click a tile's header badge or the chart's name (with the small arrow) to pick another value or chart right there, e.g. CPU temperature or clock instead of usage. "Add chart" under a tile's charts puts another one below (CPU, Memory, GPU and Disk can show all of theirs at once), and the × next to a chart (or its menu) takes it away again. It is the same choice as below. Every chart's header shows the average and the peak of the time it covers.
 - **Customize** (Settings > Modules, slider icon): in Advanced view, choose each tile's rows, header badge and charts (as many as you like, in the order you choose; the preview on the left is live, so you can add, switch and remove charts right there). Top Apps also has a start tab, list length, tabs, icons and the ×n counter; Latency has chart, summary values and the IP row. Options your PC cannot measure are greyed out with the reason underneath; a tile that was set to one falls back to the first measurable option.
@@ -160,6 +166,8 @@ npm run tauri dev
 | Header: pin icon | keep the panel open; drag and resize it |
 | Header: sun / moon icon | quick light / dark switch (the "System" choice stays in Settings) |
 | Header: gear icon | Settings |
+| Header: clock icon, or **Ctrl+H** | History |
+| **Ctrl+F**, or the link under Top Apps | All Apps with search; its second tab is Connections |
 | Hover a chart | value at that moment, and the top apps at a peak |
 | Right-click an app in Top Apps | open file location, end task |
 
@@ -260,6 +268,9 @@ pulsetray/
 |---|---|
 | `lib.rs`, `main.rs` | application state, windows, tray, global shortcut, all Tauri commands and events |
 | `metrics.rs` | the sampler: CPU, memory, disks, network, battery, GPU, Wi-Fi, processes into one `Metrics` snapshot |
+| `connections.rs`, `dnsnames.rs` | the Connections tab: TCP and UDP tables with their processes, site names from the DNS cache |
+| `appdetail.rs` | an app's details on the All Apps page |
+| `longhist.rs` | the History page: a line a minute on disk, 30 days |
 | `pdh.rs`, `procs.rs` | performance counters (GPU, disk activity) and per-process CPU, memory, disk from one system call |
 | `gpusensors.rs`, `battery.rs`, `diskhealth.rs`, `wifi.rs` | GPU clocks, temperature, fan, power; battery capacity and power; drive health; Wi-Fi |
 | `extsensors.rs` | CPU temperature and power from a running MSI Afterburner / HWiNFO (their shared memory) |
