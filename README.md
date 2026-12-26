@@ -164,7 +164,8 @@ npm run tauri dev
 | Header: **Advanced** switch | Classic or Advanced view |
 | Header: fit icon, or a double click on an edge | resize the panel to what its tiles need (the icon appears when the panel is not that size) |
 | Header: pin icon | keep the panel open; drag and resize it |
-| Header: sun / moon icon | quick light / dark switch (the "System" choice stays in Settings) |
+| Header (Advanced view): layers icon | quick switch between the Neumorphic and Glass styles |
+| Header (Advanced view): sun / moon icon | quick light / dark switch (the "System" choice stays in Settings) |
 | Header: gear icon | Settings |
 | Header: clock icon, or **Ctrl+H** | History |
 | **Ctrl+F**, or the link under Top Apps | All Apps with search; its second tab is Connections |

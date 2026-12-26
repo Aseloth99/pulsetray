@@ -65,7 +65,7 @@ test("language: the automatic choice has a base text ending in a bracket (the la
 const EN_SMALL = new Set(["a", "an", "the", "to", "of", "on", "in", "at", "per", "over", "for", "and", "or"]);
 const LABELS = [
   "processes", "pingTargets", "resetTargets", "rate", "powerDraw", "coreClock", "memClock", "cpuPower", "chargePower", "timeLeft",
-  "perCore", "linkSpeed", "ip", "session", "sinceBoot", "pingStart", "pingStop", "themeToLight", "themeToDark", "advancedMode",
+  "perCore", "linkSpeed", "ip", "session", "sinceBoot", "pingStart", "pingStop", "themeToLight", "themeToDark", "styleToGlass", "styleToNeumorphic", "advancedMode",
   "pin", "fitContent", "autostart", "autoCheck", "autoUpdate", "checkNow", "updateNotes", "updateLater", "updateRetry", "detailBadge",
   "detailReset", "batHistory", "batHistFirst", "batHistPerYear", "batHistMade", "batHistHealth", "batHistUsage", "batHistCapacity",
   "energyLeft", "batHistCharge", "wifiNearby", "procMulti", "pickTab", "lastUsed", "pickLength", "sortedBy", "alertDisk",
