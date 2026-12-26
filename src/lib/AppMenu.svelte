@@ -197,17 +197,17 @@
       {/if}
     {:else}
       <button role="menuitem" disabled={apps.info[menu.name] != null && !apps.info[menu.name].path} onclick={reveal}>
-        <Icon name="folder" size={14} />
+        <Icon name="folder" size={14} hued />
         {tr("appReveal")}
       </button>
       <button role="menuitem" class="sub" onclick={() => openSub("priority")}>
-        <Icon name="bolt" size={14} />
+        <Icon name="bolt" size={14} hued />
         <span class="lbl">{tr("appPriority")}</span>
         {#if menu.info?.priority}<em>{prioLabel(menu.info.priority)}</em>{/if}
         <Icon name="next" size={12} />
       </button>
       <button role="menuitem" class="sub" onclick={() => openSub("cores")}>
-        <Icon name="cpu" size={14} />
+        <Icon name="cpu" size={14} hued />
         <span class="lbl">{tr("appCores")}</span>
         <Icon name="next" size={12} />
       </button>

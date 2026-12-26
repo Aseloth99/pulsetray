@@ -25,6 +25,15 @@
   --inset: inset 4px 4px 8px var(--lo), inset -4px -4px 8px var(--hi);
   --inset-sm: inset 2px 2px 4px var(--lo), inset -2px -2px 4px var(--hi);
   color-scheme: light;
+  /* icons in menus and settings (lib/hues.ts) */
+  --hue-blue: #1f5fc4;
+  --hue-teal: #00707b;
+  --hue-green: #1c7a41;
+  --hue-yellow: #8a6200;
+  --hue-orange: #b04a00;
+  --hue-red: #b8302a;
+  --hue-violet: #6b3fc4;
+  --hue-pink: #b02a78;
 }
 
 :root[data-theme="dark"] {
@@ -46,6 +55,14 @@
   --warn-text: var(--disk);
   --bad-text: #ff7b72;
   color-scheme: dark;
+  --hue-blue: #7ab0ff;
+  --hue-teal: #4fd3dc;
+  --hue-green: #6bdc93;
+  --hue-yellow: #ffd54f;
+  --hue-orange: #ffa45c;
+  --hue-red: #ff8a80;
+  --hue-violet: #bda3ff;
+  --hue-pink: #ff94c9;
 }
 
 * {

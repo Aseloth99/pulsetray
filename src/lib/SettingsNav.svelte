@@ -5,7 +5,7 @@
   import { SETTINGS_PAGES, type SettingsPage } from "./settingspages";
 
   /**
-   * Settings' sidebar: one button per page (monochrome icon + name), the version at the bottom. `compact` (a narrow
+   * Settings' sidebar: one button per page (icon + name), the version at the bottom. `compact` (a narrow
    * popup) keeps only the icons, their names as tooltips.
    */
   let {
@@ -27,7 +27,7 @@
       use:tip={compact ? name : ""}
       onclick={() => onselect(p.id)}
     >
-      <span class="ic"><Icon name={p.icon} size={16} /></span>
+      <span class="ic"><Icon name={p.icon} size={16} hued /></span>
       <!-- the bold copy below keeps the width the same when a name is selected (bold) or not -->
       {#if !compact}<span class="label" data-text={name}>{name}</span>{/if}
     </button>

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { hue } from "./hues";
+
   const paths: Record<string, string> = {
     cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>',
     memory:
@@ -61,7 +63,8 @@
     layers: '<path d="M12 2l10 5-10 5L2 7z"/><path d="M2 12l10 5 10-5M2 17l10 5 10-5"/>',
     tray: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"/>',
   };
-  let { name, size = 16 }: { name: string; size?: number } = $props();
+  /** `hued`: in the icon's own colour (menus, the settings). */
+  let { name, size = 16, hued = false }: { name: string; size?: number; hued?: boolean } = $props();
 </script>
 
 <svg
@@ -73,6 +76,7 @@
   stroke-width="2"
   stroke-linecap="round"
   stroke-linejoin="round"
+  style:color={hued ? hue(name) : undefined}
   aria-hidden="true"
 >
   {@html paths[name] ?? ""}

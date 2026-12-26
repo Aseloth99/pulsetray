@@ -34,7 +34,7 @@
 
 <!-- "flat": a title alone (no description, nothing under it) is centred with its icon and control -->
 <div class="srow" class:flat={!desc && !body} bind:this={el}>
-  {#if icon}<span class="sicon"><Icon name={icon} size={16} /></span>{/if}
+  {#if icon}<span class="sicon"><Icon name={icon} size={16} hued /></span>{/if}
   <div class="smain">
     <div class="shead">
       <div class="stext" class:dim>

@@ -1,5 +1,5 @@
 /**
- * The pages of Settings (the layout of the family's Settings windows, after Lumina 1.3): a sidebar with a monochrome
+ * The pages of Settings (the layout of the family's Settings windows, after Lumina 1.3): a sidebar with an
  * icon per page, and on each page groups of rows, every row an icon, a title, one short line of description and its
  * control on the right. routes/+page.svelte draws the pages, SettingsNav.svelte the sidebar, SettingGroup.svelte and
  * SettingRow.svelte the groups and rows; tests/settingspages.test.mjs checks that every setting is on its page.
