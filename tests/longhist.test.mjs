@@ -69,3 +69,22 @@ test("the ranges and measures are the ones the backend knows", () => {
   assert.match(page, /offsetMin: -new Date\(\)\.getTimezoneOffset\(\)/, "getTimezoneOffset counts the other way round");
   assert.ok(dict.en.histRecorded.includes("{t}") && dict.tr.histRecorded.includes("{t}"));
 });
+
+test("the list of a moment: that of the clicked chart first, only what there is", () => {
+  const app = [{ name: "a.exe", avg: 1, max: 2, at: 0, pids: [] }];
+  const m = { minutes: 1, lists: { cpu: app, ram: app, gpu: [], disk: app }, firstOnly: false };
+  assert.deepEqual(H.orderLists(m, "ram"), ["ram", "cpu", "disk"]);
+  assert.deepEqual(H.orderLists(m, "net"), ["cpu", "ram", "disk"]);
+  assert.deepEqual(H.orderLists(m, "gpu"), ["cpu", "ram", "disk"]);
+  // the backend's lists have the same names
+  assert.deepEqual(JSON.parse(read("src-tauri/src/longhist.rs").match(/const LISTS: \[&str; 4\] = (\[.*?\]);/)[1]), H.MOMENT_LISTS);
+});
+
+test("a picked moment keeps its place while the charts move on, and is let go when it leaves them", () => {
+  const v = view([1, 1, 1, 1]);
+  const t = v.start + 2 * v.step;
+  assert.equal(H.slotOfTime(v, t), 2);
+  assert.equal(H.slotOfTime({ ...v, start: v.start + v.step }, t), 1);
+  assert.equal(H.slotOfTime({ ...v, start: v.start + 3 * v.step }, t), null);
+  assert.equal(H.slotOfTime(v, v.start + 4 * v.step), null);
+});

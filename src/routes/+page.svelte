@@ -54,7 +54,7 @@
   import BatteryHistory from "#lib/BatteryHistory.svelte";
   import DataUsage from "#lib/DataUsage.svelte";
   import DiagnoseView from "#lib/DiagnoseView.svelte";
-  import AppsView from "#lib/AppsView.svelte";
+  import AppsView, { type AppsTab } from "#lib/AppsView.svelte";
   import HistoryView from "#lib/HistoryView.svelte";
   import { diag } from "#lib/diagnose.svelte.ts";
   import { verdict } from "#lib/diagnose.ts";
@@ -73,7 +73,10 @@
 
   let view = $state<"main" | "settings" | "battery" | "data" | "diagnose" | "update" | "apps" | "history">("main");
   /** The Apps page's tab, and the page itself (Ctrl+F puts the cursor into its search). */
-  let appsTab = $state<"apps" | "connections">("apps");
+  let appsTab = $state<AppsTab>("apps");
+  /** Files dropped on the window ("who is using it?"), and whether some are being held over it. */
+  let droppedFiles = $state.raw<string[] | null>(null);
+  let dropping = $state(false);
   let appsView = $state<AppsView>();
   /** The Settings page on screen (settingspages.ts). Every visit of the popup starts again on the first one. */
   let settingsPage = $state<SettingsPage>(FIRST_PAGE);
@@ -950,6 +953,19 @@
     const unHud = listen<boolean>("hud-toggled", (e) => {
       if (settings.hud.on !== e.payload) setHud({ on: e.payload });
     });
+    // Files dropped on the window from Explorer: who is using them? Not over the update screen, which may be at work.
+    const here = { target: { kind: "WebviewWindow", label: "main" } } as const; // not over the gauge or the tray menu
+    const drops = [
+      listen("tauri://drag-enter", () => (dropping = view !== "update"), here),
+      listen("tauri://drag-leave", () => (dropping = false), here),
+      listen<{ paths: string[] }>("tauri://drag-drop", (e) => {
+        dropping = false;
+        if (view === "update" || !e.payload.paths.length) return;
+        droppedFiles = [...e.payload.paths];
+        appsTab = "files";
+        view = "apps";
+      }, here),
+    ];
     // Every visit starts on the main view (not wherever it was left) with a fresh layout measurement.
     const unResizeEnd = listen("resize-ended", () => endResize());
     const unShown = listen("popup-shown", () => {
@@ -968,6 +984,7 @@
       document.removeEventListener("visibilitychange", onShow);
       window.removeEventListener("focus", onShow);
       unlisten.then((f) => f());
+      for (const d of drops) d.then((f) => f());
       unDiagnose.then((f) => f());
       unShown.then((f) => f());
       unResizeEnd.then((f) => f());
@@ -980,7 +997,10 @@
   });
 
   function openView(page: "battery" | "data" | "apps") {
-    if (page === "apps") appsTab = "apps";
+    if (page === "apps") {
+      appsTab = "apps";
+      droppedFiles = null;
+    }
     view = page;
   }
   function onKey(e: KeyboardEvent) {
@@ -1155,6 +1175,9 @@
 {/each}
 
 <div class="shell" class:pinned={settings.pinned}>
+  {#if dropping}
+    <div class="drop" transition:fade={{ duration: ms(120) }}><p><Icon name="search" size={18} />{tr("fuDrop")}</p></div>
+  {/if}
   {#if settings.pinned}
     <!-- Square right corners + grip marks say "this edge can be dragged". -->
     <svg class="mark ne" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
@@ -1320,7 +1343,7 @@
       <h1 class="grow">{tr("appsAll")}</h1>
     </header>
     <main class="settings" in:fly={viewSlide()}>
-      <AppsView {m} bind:this={appsView} bind:tab={appsTab} />
+      <AppsView {m} bind:this={appsView} bind:tab={appsTab} dropped={droppedFiles} />
     </main>
   {:else if view === "data"}
     <header class="top" in:fade={viewIn()}>
@@ -2194,6 +2217,25 @@
     bottom: 0;
     right: 0;
     cursor: nwse-resize;
+  }
+  /* files held over the window */
+  .drop {
+    position: absolute;
+    inset: 0;
+    z-index: 80;
+    display: grid;
+    place-items: center;
+    border-radius: inherit;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--cpu) 70%, transparent);
+    pointer-events: none;
+  }
+  .drop p {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 14px;
+    font-weight: 600;
   }
   .shell {
     position: relative;

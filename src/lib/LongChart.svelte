@@ -22,9 +22,11 @@
     ticks,
     scale,
     hover,
+    pin = null,
     height = 64,
     label,
     onhover,
+    onpick,
   }: {
     lines: LongLine[];
     /** Value at the top edge. */
@@ -37,10 +39,14 @@
     scale: string;
     /** The slot every chart of the page points at. */
     hover: number | null;
+    /** The slot that was clicked: its apps are listed. */
+    pin?: number | null;
     height?: number;
     /** What the chart shows, for screen readers. */
     label: string;
     onhover: (x: number | null) => void;
+    /** A click at `x` (0..1). */
+    onpick?: (x: number) => void;
   } = $props();
 
   const W = 1000;
@@ -67,6 +73,10 @@
     inside = true;
     onhover(r.width ? (e.clientX - r.left) / r.width : null);
   }
+  function pick(e: MouseEvent) {
+    const r = el!.getBoundingClientRect();
+    if (r.width) onpick?.((e.clientX - r.left) / r.width);
+  }
   function leave() {
     inside = false;
     onhover(null);
@@ -79,8 +89,9 @@
 
 <div class="long">
   <span class="scale">{scale}</span>
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="plot" style="height:{height}px" role="img" aria-label={label} bind:this={el} onpointermove={move} onpointerleave={leave}>
+  <!-- with the keyboard: the arrow keys and Enter, handled by the page (HistoryView) -->
+  <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+  <div class="plot" class:pick={onpick} style="height:{height}px" role="img" aria-label={label} bind:this={el} onpointermove={move} onpointerleave={leave} onclick={pick}>
     {#each blanks as [a, b] (a)}
       <span class="blank" style="left:{(a / n) * 100}%;width:{((b - a + 1) / n) * 100}%" use:tip={blankTip}></span>
     {/each}
@@ -98,6 +109,9 @@
         {/each}
       {/each}
     </svg>
+    {#if pin != null}
+      <span class="pin" style="left:{(pin / n) * 100}%;width:{100 / n}%"></span>
+    {/if}
     {#if hover != null}
       <span class="cross" style="left:{(x(hover) / W) * 100}%"></span>
       {#each lines as l, i (i)}
@@ -166,6 +180,20 @@
       color-mix(in srgb, var(--muted) 15%, transparent) 0 1px,
       transparent 1px 6px
     );
+  }
+  .plot.pick {
+    cursor: pointer;
+  }
+  /* the picked moment, on every chart: as wide as its slot, but always to be seen */
+  .pin {
+    position: absolute;
+    top: -3px;
+    bottom: 0;
+    min-width: 2px;
+    border-radius: 2px;
+    background: var(--cpu);
+    opacity: 0.75;
+    pointer-events: none;
   }
   .cross {
     position: absolute;

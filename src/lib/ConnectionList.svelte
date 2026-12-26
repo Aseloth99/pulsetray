@@ -26,7 +26,7 @@
   const hidden = $derived(inside ? 0 : found.filter((r) => r.thisPc).length);
   const count = (k: Connection["kind"]) => all.filter((r) => r.kind === k && (inside || !r.thisPc)).length;
   // the same list the menu needs: every process of the app, not only the one with this connection
-  $effect(() => apps.request(rows.filter((r) => r.name).map((r) => ({ name: r.name, pids: r.pids }) as Parameters<typeof apps.request>[0][number])));
+  $effect(() => apps.request(rows.filter((r) => r.name).map((r) => ({ name: r.name, pids: r.pids }))));
   const stage = (r: ConnRow) => (r.state === "opening" ? tr("connOpening") : r.state === "closing" ? tr("connClosing") : "");
 </script>
 

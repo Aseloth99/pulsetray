@@ -9,7 +9,6 @@
   import { diag, LONG, SHORT } from "./diagnose.svelte";
   import type { Key } from "./i18n";
   import { ms } from "./motion.svelte";
-  import type { Proc } from "./metrics.svelte";
   import { settings } from "./settings.svelte";
   import { pc, tr } from "./tr";
   import { tip } from "./tipstate.svelte";
@@ -26,7 +25,7 @@
   const LEVEL_ICON = { bad: "alert", warn: "alert", info: "info", good: "check" } as const;
 
   $effect(() => {
-    if (r) apps.request(r.findings.flatMap((f) => f.apps) as unknown as Proc[]);
+    if (r) apps.request(r.findings.flatMap((f) => f.apps));
   });
 
   /** Seconds left, counted down while it measures. */

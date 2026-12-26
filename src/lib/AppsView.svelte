@@ -1,12 +1,17 @@
+<script module lang="ts">
+  export type AppsTab = "apps" | "connections" | "files";
+</script>
+
 <script lang="ts">
   /** The Apps page: every running app with search and sorting, what a row's app is made of, and who is connected where.
-   *  Measured only while it is open (`apps_watch`). */
+   *  Measured only while it is open (`apps_watch`). Its third tab asks who has a file open. */
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { onMount, tick } from "svelte";
   import AppMenu from "./AppMenu.svelte";
   import AppDetail from "./AppDetail.svelte";
   import ConnectionList from "./ConnectionList.svelte";
+  import FileUsersView from "./FileUsersView.svelte";
   import Icon from "./Icon.svelte";
   import { apps } from "./apps.svelte";
   import { APP_SORTS, Trail, appLabel, findApps, heat, holdOrder, sortApps, type AppRow, type AppSort } from "./applist";
@@ -19,7 +24,7 @@
   import { tip } from "./tipstate.svelte";
   import { pcText, tr } from "./tr";
 
-  let { m, tab = $bindable("apps") }: { m: Metrics | null; tab?: "apps" | "connections" } = $props();
+  let { m, tab = $bindable("apps"), dropped = null }: { m: Metrics | null; tab?: AppsTab; dropped?: string[] | null } = $props();
 
   const FIRST = 40;
   let list = $state.raw<AppRow[]>([]);
@@ -30,6 +35,7 @@
   let opened = $state<string | null>(null);
   let menu = $state<AppMenu>();
   let field = $state<HTMLInputElement>();
+  let files = $state<FileUsersView>();
   const trail = new Trail();
   let times = $state.raw<number[]>([]);
 
@@ -93,6 +99,7 @@
     loadConns();
   }
   export function focusSearch() {
+    if (tab === "files") return files?.focusField();
     field?.focus();
     field?.select();
   }
@@ -135,7 +142,9 @@
         loadConns();
       }}>{tr("connections")}</button
     >
+    <button class:on={tab === "files"} aria-pressed={tab === "files"} use:tip={tr("fuTitle")} onclick={() => (tab = "files")}>{tr("fuTab")}</button>
   </div>
+  {#if tab !== "files"}
   <label class="search">
     <Icon name="search" size={14} />
     <input
@@ -156,9 +165,12 @@
     />
     {#if query}<button class="clear" aria-label={tr("clearSearch")} use:tip={tr("clearSearch")} onclick={clear}><Icon name="x" size={12} /></button>{/if}
   </label>
+  {/if}
 </div>
 
-{#if tab === "connections"}
+{#if tab === "files"}
+  <FileUsersView {dropped} bind:this={files} />
+{:else if tab === "connections"}
   <!-- the menu acts on the whole app, not only on its process that holds the connection -->
   <ConnectionList list={conns} {query} onmenu={(e, p) => menu?.open(e, list.find((a) => a.name === p.name) ?? p)} />
 {:else}

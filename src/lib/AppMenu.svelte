@@ -18,6 +18,8 @@
   } from "./proccontrol";
   import { ProcMenu, type ProcSub } from "./procmenu.svelte";
 
+  let { onended }: { /** Something was ended. */ onended?: () => void } = $props();
+
   const clean = (n: string) => n.replace(/\.exe$/i, "");
 
   const prioLabel = (id: string | null): string => {
@@ -101,6 +103,7 @@
             ? tr("appEndOwn")
             : tr("appEndFailed");
     finish(id, msg, r.ended === 0);
+    if (r.ended) onended?.();
   }
   function onWindowDown(e: PointerEvent) {
     if (menu && menuEl && !menuEl.contains(e.target as Node)) closeMenu();

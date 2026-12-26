@@ -4,6 +4,9 @@
 //! and the highest value of each measure and the app that used the most of the CPU, memory and GPU. A day is one small
 //! text file (`history\<day number>.csv`, about 150 KB), kept for `KEEP_DAYS` days, on this PC only.
 //!
+//! The first `KEPT` apps of every minute (the list behind a click on a moment) stand in a second file of the same day
+//! (`<day number>-apps.csv`, about 300 KB): the charts of a whole month never have to read them.
+//!
 //! Lines are written a few at a time, before the page reads them and when the app quits. A minute without a line means
 //! the PC was off or asleep, or PulseTray was not running: the page leaves it empty instead of drawing over it.
 
@@ -27,6 +30,16 @@ const KEYS: [&str; 13] =
 const N: usize = KEYS.len();
 /// The apps named at the end of a line: who used the most CPU (%), memory (bytes) and GPU (%).
 const TOPS: [&str; 3] = ["cpu", "ram", "gpu"];
+/// The lists in the apps file, `TOPS` first: also who read and wrote the most (bytes per second).
+const LISTS: [&str; 4] = ["cpu", "ram", "gpu", "disk"];
+/// Apps kept per list and minute, and from which value on: less than that is nobody's load.
+const KEPT: usize = 5;
+/// Apps written down per list and minute. Of the memory more: there the apps around the fifth place are all of a size,
+/// and one that drops out of the list for some minutes would seem to have used less.
+const WRITTEN: [usize; 4] = [KEPT, 8, KEPT, KEPT];
+const LEAST: [f64; 4] = [0.1, 1.0, 0.1, 10_240.0];
+/// Between the names and values of one list. No program's file name can hold it.
+const BAR: char = '|';
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct Pair {
@@ -35,6 +48,8 @@ struct Pair {
 }
 
 type TopApp = Option<(String, f64)>;
+/// Per list (`LISTS`) the apps of a minute, the busiest first.
+type Lists = [Vec<(String, f64)>; 4];
 
 /// One finished minute (`minute` = minutes since 1970).
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +57,8 @@ struct Row {
     minute: u64,
     values: [Option<Pair>; N],
     tops: [TopApp; 3],
+    /// In a file of its own, read only for a moment someone clicked (empty in the rows of the charts).
+    lists: Lists,
 }
 
 #[derive(Default)]
@@ -70,8 +87,8 @@ struct Open {
     minute: u64,
     sums: [Sum; N],
     /// Per list the apps seen in this minute with the sum of their readings, and how many readings there were.
-    apps: [HashMap<String, f64>; 3],
-    readings: [u32; 3],
+    apps: [HashMap<String, f64>; 4],
+    readings: [u32; 4],
 }
 
 fn share(used: u64, total: u64) -> Option<f64> {
@@ -130,19 +147,25 @@ impl Open {
         if m.procs_gpu_fresh {
             note(2, &m.top_gpu, |p| p.gpu as f64);
         }
+        note(3, &m.top_disk, |p| p.disk);
+    }
+
+    /// The first apps of a list, each with its average over the minute's readings.
+    fn first(&self, i: usize) -> Vec<(String, f64)> {
+        let n = self.readings[i].max(1) as f64;
+        let mut all: Vec<(&String, f64)> = self.apps[i].iter().map(|(name, sum)| (name, sum / n)).filter(|a| a.1 >= LEAST[i]).collect();
+        all.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+        all.into_iter().take(WRITTEN[i]).map(|(name, v)| (name.clone(), v)).collect()
     }
 
     fn row(&self) -> Option<Row> {
         if self.sums[0].n == 0 {
             return None;
         }
-        let top = |i: usize| -> TopApp {
-            let (name, sum) = self.apps[i].iter().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))?;
-            let v = sum / self.readings[i].max(1) as f64;
-            // below 0.5 % nobody "used the most"
-            (i == 1 || v >= 0.5).then(|| (name.clone(), v))
-        };
-        Some(Row { minute: self.minute, values: std::array::from_fn(|i| self.sums[i].pair()), tops: std::array::from_fn(top) })
+        let lists: Lists = std::array::from_fn(|i| self.first(i));
+        // below 0.5 % nobody "used the most"
+        let top = |i: usize| -> TopApp { lists[i].first().filter(|a| i == 1 || a.1 >= 0.5).cloned() };
+        Some(Row { minute: self.minute, values: std::array::from_fn(|i| self.sums[i].pair()), tops: std::array::from_fn(top), lists })
     }
 }
 
@@ -163,6 +186,38 @@ fn header() -> String {
         cols.push(format!("{t}.value"));
     }
     cols.join(";")
+}
+
+/// The first line of an apps file. Its first column is not called "minute" on purpose: versions before 1.3 read every
+/// file of a day and would take these lines for minutes without values.
+fn apps_header() -> String {
+    format!("at;{}", LISTS.join(";"))
+}
+
+/// One minute of an apps file: `29640000;chrome.exe|12.5|Code.exe|3.1;...`, None when nobody did anything.
+fn apps_line(minute: u64, lists: &Lists) -> Option<String> {
+    if lists.iter().all(|l| l.is_empty()) {
+        return None;
+    }
+    let cell = |l: &Vec<(String, f64)>| {
+        let parts: Vec<String> = l.iter().map(|(n, v)| format!("{}{BAR}{}", n.replace([';', BAR, '\n', '\r'], "_"), num(*v))).collect();
+        parts.join("|")
+    };
+    Some(format!("{minute};{}", lists.iter().map(cell).collect::<Vec<_>>().join(";")))
+}
+
+fn parse_apps(line: &str, cols: &HashMap<&str, usize>) -> Option<(u64, Lists)> {
+    let f: Vec<&str> = line.split(';').collect();
+    let get = |name: &str| cols.get(name).and_then(|&i| f.get(i)).copied();
+    let list = |i: usize| -> Vec<(String, f64)> {
+        let parts: Vec<&str> = get(LISTS[i]).unwrap_or("").split(BAR).collect();
+        parts
+            .chunks_exact(2)
+            .filter_map(|c| Some((c[0].to_string(), c[1].parse::<f64>().ok().filter(|v| v.is_finite())?)))
+            .filter(|a| !a.0.is_empty())
+            .collect()
+    };
+    Some((get("at")?.parse().ok()?, std::array::from_fn(list)))
 }
 
 impl Row {
@@ -194,11 +249,13 @@ impl Row {
             tops: std::array::from_fn(|i| {
                 Some((get(&format!("{}.app", TOPS[i]))?.to_string(), number(format!("{}.value", TOPS[i]))?))
             }),
+            lists: Lists::default(),
         })
     }
 }
 
-/// The day a file belongs to: `20811.csv`, or `20811-2.csv` when an update changed the columns in the middle of a day.
+/// The day a file belongs to: `20811.csv` and `20811-apps.csv`, or `20811-2.csv` when an update changed the columns in
+/// the middle of a day.
 fn day_of(file: &Path) -> Option<u64> {
     if file.extension()?.to_str()? != "csv" {
         return None;
@@ -214,30 +271,62 @@ fn files(dir: &Path) -> Vec<(u64, PathBuf)> {
     out
 }
 
-fn read_file(path: &Path, from: u64, to: u64, out: &mut BTreeMap<u64, Row>) {
+const APPS: &str = "-apps";
+
+fn is_apps(file: &Path) -> bool {
+    file.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.contains(APPS))
+}
+
+/// Calls `line` for every line below a file's first one, with where each column stands.
+fn read_lines(path: &Path, mut line: impl FnMut(&str, &HashMap<&str, usize>)) {
     let Ok(bytes) = std::fs::read(path) else { return };
     let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines();
     let Some(first) = lines.next() else { return };
     let cols: HashMap<&str, usize> = first.split(';').enumerate().map(|(i, c)| (c, i)).collect();
-    // a line cut off by a power failure does not parse and is left out
-    for row in lines.filter_map(|l| Row::parse(l, &cols)).filter(|r| (from..=to).contains(&r.minute)) {
-        out.insert(row.minute, row);
-    }
+    lines.for_each(|l| line(l, &cols));
 }
 
-/// The file today's lines go to: the day's own, unless its columns are another version's.
-fn file_for(dir: &Path, day: u64) -> PathBuf {
-    let head = header();
+fn read_file(path: &Path, from: u64, to: u64, out: &mut BTreeMap<u64, Row>) {
+    // a line cut off by a power failure does not parse and is left out
+    read_lines(path, |l, cols| {
+        if let Some(row) = Row::parse(l, cols).filter(|r| (from..=to).contains(&r.minute)) {
+            out.insert(row.minute, row);
+        }
+    });
+}
+
+/// The file today's lines go to: the day's own, unless its columns (`head`) are another version's.
+fn file_for(dir: &Path, day: u64, kind: &str, head: &str) -> PathBuf {
     for n in 1..100 {
-        let path = dir.join(if n == 1 { format!("{day}.csv") } else { format!("{day}-{n}.csv") });
+        let path = dir.join(if n == 1 { format!("{day}{kind}.csv") } else { format!("{day}{kind}-{n}.csv") });
         match std::fs::read(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return path,
             Ok(b) if b.is_empty() || b.split(|&c| c == b'\n').next().is_some_and(|l| l == head.as_bytes()) => return path,
             _ => {}
         }
     }
-    dir.join(format!("{day}.csv"))
+    dir.join(format!("{day}{kind}.csv"))
+}
+
+/// Adds lines to a file that begins with `head`.
+fn add_lines(path: &Path, head: &str, lines: impl Iterator<Item = String>) -> std::io::Result<()> {
+    let mut text = String::new();
+    lines.for_each(|l| {
+        text.push_str(&l);
+        text.push('\n');
+    });
+    if text.is_empty() {
+        return Ok(());
+    }
+    let mut f = std::fs::OpenOptions::new().create(true).read(true).append(true).open(path)?;
+    let len = f.metadata()?.len();
+    if len == 0 {
+        text.insert_str(0, &format!("{head}\n"));
+    } else if !ends_with_newline(&mut f, len) {
+        text.insert(0, '\n'); // the last line was cut off: only that one is lost
+    }
+    f.write_all(text.as_bytes())
 }
 
 /// Minutes kept in memory while it is not known whether they may be written.
@@ -251,8 +340,8 @@ pub struct LongHistory {
     on: Option<bool>,
     open: Option<Open>,
     waiting: Vec<Row>,
-    /// Today's file (see `file_for`) and its day.
-    file: Option<(u64, PathBuf)>,
+    /// Today's two files (see `file_for`: the minutes, their apps) and their day.
+    file: Option<(u64, PathBuf, PathBuf)>,
 }
 
 impl LongHistory {
@@ -328,24 +417,13 @@ impl LongHistory {
             for (_, old) in files(dir).into_iter().filter(|(d, _)| d + KEEP_DAYS <= day) {
                 let _ = std::fs::remove_file(old);
             }
-            self.file = Some((day, file_for(dir, day)));
+            self.file = Some((day, file_for(dir, day, "", &header()), file_for(dir, day, APPS, &apps_header())));
         }
-        let Some((_, path)) = &self.file else { return Ok(()) };
+        let Some((_, path, apps)) = &self.file else { return Ok(()) };
         std::fs::create_dir_all(dir)?;
-        let mut f = std::fs::OpenOptions::new().create(true).read(true).append(true).open(path)?;
-        let mut text = String::new();
-        let len = f.metadata()?.len();
-        if len == 0 {
-            text.push_str(&header());
-            text.push('\n');
-        } else if !ends_with_newline(&mut f, len) {
-            text.push('\n'); // the last line was cut off: only that one is lost
-        }
-        for r in rows {
-            text.push_str(&r.line());
-            text.push('\n');
-        }
-        f.write_all(text.as_bytes())
+        // one of them that cannot be written must not cost the other its lines
+        let minutes = add_lines(path, &header(), rows.iter().map(|r| r.line()));
+        add_lines(apps, &apps_header(), rows.iter().filter_map(|r| apps_line(r.minute, &r.lists))).and(minutes)
     }
 
     /// Deletes everything recorded.
@@ -437,7 +515,7 @@ pub fn view(dir: &Path, now_ms: u64, minutes: u64, step: u64, offset_min: i64) -
     let count = (minutes / step).max(1);
     let first_slot = (last_slot + 1).saturating_sub(count);
     let start = (first_slot * step).saturating_add_signed(-offset_min);
-    let all = files(dir);
+    let all: Vec<(u64, PathBuf)> = files(dir).into_iter().filter(|f| !is_apps(&f.1)).collect();
     let mut rows = BTreeMap::new();
     for (day, path) in &all {
         if *day >= start / DAY_MIN && *day <= now / DAY_MIN {
@@ -498,6 +576,102 @@ pub fn view(dir: &Path, now_ms: u64, minutes: u64, step: u64, offset_min: i64) -
     out
 }
 
+/// One app in the list of a moment.
+#[derive(Serialize, Debug, PartialEq, Clone)]
+pub struct Share {
+    pub name: String,
+    /// Over all recorded minutes of the moment (a minute it was not among the first ones counts as nothing).
+    pub avg: f64,
+    /// Its busiest minute, and when that was (ms).
+    pub max: f64,
+    pub at: u64,
+    /// The app's processes right now, for its icon; empty when it does not run any more.
+    pub pids: Vec<u32>,
+}
+
+#[derive(Serialize, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Moment {
+    /// Minutes recorded in it.
+    pub minutes: u32,
+    /// Per list (`LISTS`) the apps that used the most, the busiest first; an empty list is left out.
+    pub lists: BTreeMap<&'static str, Vec<Share>>,
+    /// Some of its minutes are from before the lists were kept: of them only the first app is known.
+    pub first_only: bool,
+}
+
+/// Longest moment asked for: a slot of the 30 days is two hours.
+const LONGEST: u64 = DAY_MIN;
+
+/// Who used the PC from `from_ms` up to (not including) `to_ms`.
+pub fn moment(dir: &Path, from_ms: u64, to_ms: u64) -> Moment {
+    let from = from_ms / 60_000;
+    let to = to_ms.div_ceil(60_000).clamp(from + 1, from + LONGEST) - 1;
+    let mut rows = BTreeMap::new();
+    let mut lists: BTreeMap<u64, Lists> = BTreeMap::new();
+    for (day, path) in files(dir) {
+        if day < from / DAY_MIN || day > to / DAY_MIN {
+            continue;
+        }
+        if is_apps(&path) {
+            read_lines(&path, |l, cols| {
+                if let Some((minute, l)) = parse_apps(l, cols).filter(|r| (from..=to).contains(&r.0)) {
+                    lists.insert(minute, l);
+                }
+            });
+        } else {
+            read_file(&path, from, to, &mut rows);
+        }
+    }
+    let mut out = Moment { minutes: rows.len() as u32, ..Default::default() };
+    for (i, key) in LISTS.into_iter().enumerate() {
+        let measure = KEYS.iter().position(|k| *k == key);
+        // name → (sum, busiest minute's value, that minute)
+        let mut apps: HashMap<&str, (f64, f64, u64)> = HashMap::new();
+        let mut n = 0u32;
+        for r in rows.values() {
+            // a minute without a value of the measure (a GPU that was not read) is no minute of nobody
+            if measure.is_some_and(|m| r.values[m].is_none()) {
+                continue;
+            }
+            let list = match (lists.get(&r.minute), r.tops.get(i)) {
+                (Some(l), _) => &l[i][..],
+                (None, Some(first)) => {
+                    out.first_only |= first.is_some();
+                    first.as_slice()
+                }
+                // the disk had no "first app" before
+                (None, None) => continue,
+            };
+            n += 1;
+            for (name, v) in list {
+                let a = apps.entry(name.as_str()).or_insert((0.0, f64::MIN, 0));
+                a.0 += v;
+                if *v > a.1 {
+                    (a.1, a.2) = (*v, r.minute * 60_000);
+                }
+            }
+        }
+        let mut all: Vec<Share> = apps
+            .into_iter()
+            .map(|(name, (sum, max, at))| Share { name: name.to_string(), avg: r2(sum / n.max(1) as f64), max: r2(max), at, pids: Vec::new() })
+            .collect();
+        all.sort_by(|a, b| b.avg.total_cmp(&a.avg).then(b.max.total_cmp(&a.max)).then(a.name.cmp(&b.name)));
+        all.truncate(KEPT);
+        if !all.is_empty() {
+            out.lists.insert(key, all);
+        }
+    }
+    out
+}
+
+/// Fills in which of the apps run right now (`running` = pid and name of every process).
+pub fn mark_running(m: &mut Moment, running: &[(u32, String)]) {
+    for app in m.lists.values_mut().flatten() {
+        app.pids = running.iter().filter(|p| p.1.eq_ignore_ascii_case(&app.name)).map(|p| p.0).take(4).collect();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,6 +681,11 @@ mod tests {
         let d = std::env::temp_dir().join(format!("pt_longhist_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// The minutes' files, without those of the apps.
+    fn days(folder: &Path) -> Vec<(u64, PathBuf)> {
+        files(folder).into_iter().filter(|f| !is_apps(&f.1)).collect()
     }
 
     fn app(name: &str, cpu: f32, mem: u64) -> ProcInfo {
@@ -570,7 +749,7 @@ mod tests {
         h.push(&sample(DAY0 + 12, 0, 60.0, "c.exe"));
         h.flush();
         let folder = d.join(FOLDER);
-        assert_eq!(files(&folder).len(), 1);
+        assert_eq!((days(&folder).len(), files(&folder).len()), (1, 2), "a day is one file, and one of its apps");
         let v = view(&folder, (DAY0 + 12) * 60_000, 6 * 60, 1, 0);
         assert_eq!(&v.minutes[356..], [0, 1, 0, 1]);
         assert_eq!(v.oldest, Some((DAY0 + 10) * 60_000));
@@ -590,7 +769,7 @@ mod tests {
         let mut h = kept(&d);
         h.push(&sample(DAY0, 0, 20.0, "a.exe"));
         h.flush();
-        let path = files(&d.join(FOLDER))[0].1.clone();
+        let path = days(&d.join(FOLDER))[0].1.clone();
         let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         f.write_all(b"288").unwrap();
         drop(f);
@@ -617,7 +796,7 @@ mod tests {
         h.push(&sample(DAY0 + 1, 0, 20.0, "a.exe"));
         h.flush();
         let names: Vec<String> = files(&folder).iter().map(|f| f.1.file_name().unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, ["20000-2.csv", "20000.csv"], "the old day is gone, the other version's file untouched");
+        assert_eq!(names, ["20000-2.csv", "20000-apps.csv", "20000.csv"], "the old day is gone, the other version's file untouched");
         assert!(folder.join("notes.txt").exists());
         let v = view(&folder, (DAY0 + 1) * 60_000, 6 * 60, 1, 0);
         assert_eq!(&v.series["cpu"].avg[358..], [Some(33.0), Some(20.0)], "both are read, by column name");
@@ -635,7 +814,7 @@ mod tests {
         }
         h.flush();
         let folder = d.join(FOLDER);
-        assert_eq!(files(&folder).len(), 2, "one file per day");
+        assert_eq!(days(&folder).len(), 2, "one file per day");
         let (minutes, step) = range("7d").unwrap();
         let v = view(&folder, (DAY0 + 19) * 60_000, minutes, step, 180);
         assert_eq!((v.minutes.len(), v.step), (336, 30 * 60_000));
@@ -664,6 +843,109 @@ mod tests {
         let mut none = LongHistory::new(None);
         none.push(&sample(DAY0, 0, 20.0, "a.exe"));
         none.flush();
+    }
+
+    /// A minute with these apps: (name, cpu %, disk bytes per second).
+    fn with_apps(min: u64, sec: u64, apps: &[(&str, f32, f64)]) -> Metrics {
+        let mut m = sample(min, sec, 50.0, "x");
+        m.top_cpu = apps.iter().map(|a| app(a.0, a.1, 0)).collect();
+        m.top_disk = apps.iter().map(|a| ProcInfo { name: a.0.into(), disk: a.2, ..Default::default() }).collect();
+        m
+    }
+
+    fn names(m: &Moment, list: &str) -> Vec<String> {
+        m.lists.get(list).map(|l| l.iter().map(|a| format!("{} {}", a.name, a.avg)).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_moment_lists_its_first_apps_with_their_average_and_their_busiest_minute() {
+        let d = dir("moment");
+        let mut h = kept(&d);
+        // the second reading of the minute counts as much as the first; the sixth app is not kept, nor who did nothing
+        h.push(&with_apps(DAY0, 0, &[("a.exe", 40.0, 0.0), ("b;|x.exe", 20.0, 5e6), ("c", 5.0, 0.0), ("d", 4.0, 0.0), ("e", 3.0, 0.0), ("f", 2.0, 100.0)]));
+        h.push(&with_apps(DAY0, 30, &[("a.exe", 20.0, 0.0), ("b;|x.exe", 20.0, 5e6), ("idle", 0.05, 0.0)]));
+        h.push(&with_apps(DAY0 + 1, 0, &[("b;|x.exe", 70.0, 0.0)]));
+        h.push(&with_apps(DAY0 + 2, 0, &[("late.exe", 90.0, 0.0)]));
+        h.flush();
+        let folder = d.join(FOLDER);
+        let one = moment(&folder, DAY0 * 60_000, (DAY0 + 1) * 60_000);
+        assert_eq!((one.minutes, one.first_only), (1, false));
+        assert_eq!(names(&one, "cpu"), ["a.exe 30", "b__x.exe 20", "c 2.5", "d 2", "e 1.5"]);
+        assert_eq!(names(&one, "disk"), ["b__x.exe 5000000"], "100 bytes per second are nobody's load");
+        assert_eq!(names(&one, "ram"), [format!("big.exe {}", 5u64 << 30)]);
+        assert!(!one.lists.contains_key("gpu"), "this PC measured none");
+        // two minutes: the average over both, and when each app was at its highest
+        let two = moment(&folder, DAY0 * 60_000, (DAY0 + 2) * 60_000);
+        assert_eq!(names(&two, "cpu")[..2], ["b__x.exe 45", "a.exe 15"]);
+        assert_eq!((two.lists["cpu"][0].max, two.lists["cpu"][0].at), (70.0, (DAY0 + 1) * 60_000));
+        assert_eq!((two.lists["cpu"][1].max, two.lists["cpu"][1].at), (30.0, DAY0 * 60_000));
+        // the charts still name the first app, and nothing is there before the recording began
+        assert_eq!(view(&folder, (DAY0 + 2) * 60_000, 6 * 60, 1, 0).tops["cpu"][357].as_ref().unwrap().name, "a.exe");
+        let before = moment(&folder, (DAY0 - 5) * 60_000, DAY0 * 60_000);
+        assert_eq!((before.minutes, before.lists.len()), (0, 0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_moment_from_before_the_lists_still_names_the_first_app() {
+        let d = dir("moment_old");
+        let folder = d.join(FOLDER);
+        std::fs::create_dir_all(&folder).unwrap();
+        let old = Row { minute: DAY0, tops: [Some(("game.exe".into(), 60.0)), Some(("big.exe".into(), 7.0)), None], values: [Some(Pair { avg: 70.0, max: 90.0 }); N], lists: Lists::default() };
+        std::fs::write(folder.join("20000.csv"), format!("{}\n{}\n", header(), old.line())).unwrap();
+        let m = moment(&folder, DAY0 * 60_000, (DAY0 + 1) * 60_000);
+        assert!(m.first_only);
+        assert_eq!((names(&m, "cpu"), names(&m, "disk").len(), names(&m, "gpu").len()), (vec!["game.exe 60".to_string()], 0, 0));
+        // the day of the update: one minute of each kind
+        let mut h = kept(&d);
+        h.push(&with_apps(DAY0 + 1, 0, &[("game.exe", 20.0, 2e6), ("b.exe", 10.0, 0.0)]));
+        h.flush();
+        assert_eq!(days(&folder).len(), 1, "the minutes go on in the same file");
+        let m = moment(&folder, DAY0 * 60_000, (DAY0 + 2) * 60_000);
+        assert!(m.first_only);
+        assert_eq!(names(&m, "cpu"), ["game.exe 40", "b.exe 5"]);
+        assert_eq!(names(&m, "disk"), ["game.exe 2000000"], "the old minute says nothing about the disk: it is not counted");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_apps_file_is_no_minute_for_an_older_version_and_goes_with_its_day() {
+        let d = dir("apps_file");
+        let folder = d.join(FOLDER);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("19000-apps.csv"), "at;cpu\n27360000;a|1\n").unwrap();
+        let mut h = kept(&d);
+        h.push(&sample(DAY0, 0, 20.0, "a.exe"));
+        h.flush();
+        let apps = folder.join("20000-apps.csv");
+        assert!(!folder.join("19000-apps.csv").exists() && apps.exists());
+        // what 1.2 did with every file of a day (it did not know the second kind)
+        let mut rows = BTreeMap::new();
+        read_file(&apps, 0, u64::MAX, &mut rows);
+        assert!(rows.is_empty(), "no minute without values");
+        // a cut-off line and one that is no text cost only themselves
+        std::fs::OpenOptions::new().append(true).open(&apps).unwrap().write_all(b"28800001;a.exe|1").unwrap();
+        let mut h = kept(&d);
+        h.push(&sample(DAY0 + 2, 0, 30.0, "b.exe"));
+        h.flush();
+        let text = std::fs::read_to_string(&apps).unwrap();
+        assert_eq!(text.lines().count(), 4, "{text}");
+        assert_eq!(names(&moment(&folder, (DAY0 + 2) * 60_000, (DAY0 + 3) * 60_000), "cpu"), ["b.exe 30", "other_x.exe 0.1"]);
+        h.clear();
+        assert!(files(&folder).is_empty(), "clearing the history takes the apps with it");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_strange_question_about_a_moment_is_harmless() {
+        let d = dir("moment_odd");
+        for (from, to) in [(0, 0), (u64::MAX, 0), (u64::MAX, u64::MAX), (5, 1), (0, u64::MAX)] {
+            assert_eq!(moment(&d, from, to).minutes, 0);
+        }
+        let mut m = Moment::default();
+        m.lists.insert("cpu", vec![Share { name: "Chrome.exe".into(), avg: 1.0, max: 1.0, at: 0, pids: vec![] }]);
+        mark_running(&mut m, &[(7, "chrome.exe".into()), (8, "x.exe".into()), (9, "CHROME.EXE".into())]);
+        assert_eq!(m.lists["cpu"][0].pids, [7, 9]);
     }
 
     #[test]
@@ -740,6 +1022,9 @@ mod tests {
             let v = view(&folder, (DAY0 + 30 * DAY_MIN - 1) * 60_000, m, s, 180);
             println!("{r}: {:.0} ms, {} slots", t.elapsed().as_secs_f64() * 1e3, v.minutes.len());
         }
+        let t = std::time::Instant::now();
+        let m = moment(&folder, (DAY0 + 20 * DAY_MIN) * 60_000, (DAY0 + 20 * DAY_MIN + 120) * 60_000);
+        println!("two hours' apps: {:.0} ms, {} minutes", t.elapsed().as_secs_f64() * 1e3, m.minutes);
         println!("30 days = {} KB", bytes >> 10);
         let _ = std::fs::remove_dir_all(&d);
     }

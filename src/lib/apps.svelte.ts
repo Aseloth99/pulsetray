@@ -15,7 +15,7 @@ class Apps {
   private pending = new Set<string>();
 
   /** Fetch what is still unknown for these apps (a few pids each: the first may have exited already). */
-  request(list: Proc[]) {
+  request(list: Pick<Proc, "name" | "pids">[]) {
     const missing = list.filter((p) => !(p.name in this.info) && !this.pending.has(p.name) && p.pids?.length);
     if (!missing.length) return;
     for (const p of missing) this.pending.add(p.name);

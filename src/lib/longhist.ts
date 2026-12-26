@@ -30,6 +30,37 @@ export interface HistView {
   oldest: number | null;
 }
 
+/** The lists behind a click on a moment (longhist.rs `Moment`). */
+export type MomentKey = "cpu" | "ram" | "gpu" | "disk";
+export const MOMENT_LISTS: MomentKey[] = ["cpu", "ram", "gpu", "disk"];
+export interface MomentApp {
+  name: string;
+  /** Over the whole moment, and its busiest minute with the time of it (ms). */
+  avg: number;
+  max: number;
+  at: number;
+  /** Its processes right now; empty = it does not run any more. */
+  pids: number[];
+}
+export interface Moment {
+  minutes: number;
+  lists: Partial<Record<MomentKey, MomentApp[]>>;
+  /** Partly from before the lists were kept: only the first app is known. */
+  firstOnly: boolean;
+}
+
+/** The lists there are, that of the clicked chart first. */
+export function orderLists(m: Moment, first: string): MomentKey[] {
+  const there = MOMENT_LISTS.filter((k) => m.lists[k]?.length);
+  return [...there.filter((k) => k === first), ...there.filter((k) => k !== first)];
+}
+
+/** The slot of a moment that was picked earlier: the charts move on by a slot now and then. null = it left them. */
+export function slotOfTime(view: HistView, t: number): number | null {
+  const i = Math.floor((t - view.start) / view.step);
+  return i >= 0 && i < view.minutes.length ? i : null;
+}
+
 /** Stretches of slots with a value: [first, last]. */
 export function stretches(v: (number | null)[]): [number, number][] {
   const out: [number, number][] = [];

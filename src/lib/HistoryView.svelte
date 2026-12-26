@@ -3,13 +3,16 @@
    *  One pointer for all charts: the same moment everywhere, with who used the most then. */
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
+  import { slide } from "svelte/transition";
   import LongChart, { type LongLine } from "./LongChart.svelte";
+  import MomentList from "./MomentList.svelte";
   import { niceTop } from "./Spark.svelte";
   import type { Key } from "./i18n";
   import { bytes, rate } from "./format";
+  import { ms } from "./motion.svelte";
   import { settings } from "./settings.svelte";
   import { pc, spanText, tr } from "./tr";
-  import { HIST_RANGES, blanks, ceiling, recorded, slotAt, spaced, ticks, type HistRange, type HistView, type Measure } from "./longhist";
+  import { HIST_RANGES, blanks, ceiling, recorded, slotAt, slotOfTime, spaced, ticks, type HistRange, type HistView, type Measure } from "./longhist";
 
   const RANGE: Record<HistRange, Key> = { "6h": "hist6h", "24h": "hist24h", "7d": "hist7d", "30d": "hist30d" };
 
@@ -18,6 +21,10 @@
   let failed = $state(false);
   let width = $state(0);
   let hover = $state<number | null>(null);
+
+  /** The clicked moment: its time (the charts move on), and the chart whose card the list opens under. */
+  let picked = $state.raw<{ from: number; to: number; chart: string } | null>(null);
+  const pin = $derived(view && picked ? slotOfTime(view, picked.from) : null);
 
   let asked = 0;
   async function load() {
@@ -32,6 +39,7 @@
     if (r === range) return;
     range = r;
     hover = null;
+    picked = null;
     load();
   }
   onMount(() => {
@@ -163,15 +171,35 @@
     const who = best.k.app ? ` · ${clean(best.k.app)}` : "";
     return `${tr("histPeak")}: ${c.single ? "" : `${best.p.name} `}${c.fmt(best.k.value)} · ${when(best.k.t)}${who}`;
   }
-  const moment = $derived.by(() => {
-    if (!view || hover === null) return "";
-    const from = view.start + hover * view.step;
-    return view.step > 60_000 ? `${when(from)}–${clock(from + view.step)}` : when(from);
-  });
+  const spell = (from: number, to: number) => (to - from > 60_000 ? `${when(from)}–${clock(to)}` : when(from));
+  const moment = $derived(view && hover !== null ? spell(view.start + hover * view.step, view.start + (hover + 1) * view.step) : "");
   function point(x: number | null) {
     hover = x === null || !view ? null : slotAt(view, x);
   }
+  /** The list of a slot, under the chart it was picked on; the same slot again closes it. */
+  function pick(chart: string, slot: number | null) {
+    if (!view || slot === null) return;
+    const from = view.start + slot * view.step;
+    picked = pin === slot && picked?.chart === chart ? null : { from, to: from + view.step, chart };
+  }
+  // Capture phase: Escape closes the list first, the next one leaves the page.
+  $effect(() => {
+    if (pin === null) return;
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      picked = null;
+    };
+    window.addEventListener("keydown", onEscape, true);
+    return () => window.removeEventListener("keydown", onEscape, true);
+  });
   function onKey(e: KeyboardEvent) {
+    if (e.key === "Enter" && hover !== null && charts.length && !(e.target as HTMLElement | null)?.closest?.("input, button")) {
+      e.preventDefault();
+      pick(picked?.chart ?? charts[0].id, hover);
+      return;
+    }
     if (!view || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
     if ((e.target as HTMLElement | null)?.closest?.("input, .seg")) return;
     e.preventDefault();
@@ -198,6 +226,7 @@
     {#if moment}<b>{moment}</b>{:else if total}{tr("histRecorded").replace("{t}", spanText(total * 60))}{/if}
   </span>
 </div>
+{#if total}<p class="sub hint">{tr("histPick")}</p>{/if}
 
 {#if !settings.keepHistory}
   <section class="card off">
@@ -234,7 +263,12 @@
           </span>
         </header>
         <p class="read" class:live={hover !== null}>{readout(c) || " "}</p>
-        <LongChart lines={c.lines} top={c.top} scale={c.fmt(c.top)} blanks={holes} blankTip={tr("histBlank")} ticks={marks} {hover} label="{c.title}, {tr(RANGE[range])}. {readout(c)}" onhover={point} />
+        <LongChart lines={c.lines} top={c.top} scale={c.fmt(c.top)} blanks={holes} blankTip={tr("histBlank")} ticks={marks} {hover} {pin} label="{c.title}, {tr(RANGE[range])}. {readout(c)}" onhover={point} onpick={(x) => pick(c.id, slotAt(view!, x))} />
+        {#if picked && pin !== null && picked.chart === c.id}
+          <div class="under" transition:slide={{ duration: ms(180) }}>
+            <MomentList from={picked.from} to={picked.to} when={spell(picked.from, picked.to)} {clock} first={c.id} recorded={view.minutes[pin]} onclose={() => (picked = null)} />
+          </div>
+        {/if}
       </section>
     {/each}
   </div>
@@ -341,6 +375,13 @@
   }
   .read.live {
     color: var(--text);
+  }
+  .under {
+    padding: 8px 0 4px;
+  }
+  .hint {
+    font-size: 11.5px;
+    margin-top: -4px;
   }
   .foot {
     text-align: center;

@@ -17,6 +17,7 @@ mod diagnose;
 mod diskhealth;
 mod dnsnames;
 mod extsensors;
+mod fileusers;
 mod fps;
 mod fullscreen;
 mod gpusensors;
@@ -369,6 +370,22 @@ async fn long_history(app: AppHandle, range: String, offset_min: i64) -> Result<
     .map_err(|e| e.to_string())?
 }
 
+/// A click on a moment of the History page: who used the PC from `from_ms` up to `to_ms`.
+#[tauri::command]
+async fn long_history_apps(app: AppHandle, from_ms: u64, to_ms: u64) -> Result<longhist::Moment, String> {
+    let state = app.state::<Arc<AppState>>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // whatever can be clicked is on the page, and what is on the page was read from disk
+        let dir = state.long.lock().unwrap().folder();
+        let mut moment = longhist::moment(&dir.ok_or("folder")?, from_ms, to_ms);
+        let running: Vec<(u32, String)> = procs::list_now().unwrap_or_default().into_iter().map(|p| (p.0, p.3)).collect();
+        longhist::mark_running(&mut moment, &running);
+        Ok(moment)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Settings > General > Keep History.
 #[tauri::command]
 fn set_long_history(state: AppStateRef<'_>, on: bool) {
@@ -389,6 +406,49 @@ fn apps_watch(state: AppStateRef<'_>, on: bool) {
 #[tauri::command]
 async fn app_detail(name: String, pids: Vec<u32>) -> Result<appdetail::Detail, String> {
     tauri::async_runtime::spawn_blocking(move || appdetail::read(&name, &pids)).await.map_err(|e| e.to_string())
+}
+
+/// The Apps page's "Files" tab: which programs have these files or folders open. A newer question (a higher `number`)
+/// ends an older one; an error is a short code (`fileusers::Fail`).
+#[tauri::command]
+async fn file_users(paths: Vec<String>, number: u64) -> Result<fileusers::Users, String> {
+    tauri::async_runtime::spawn_blocking(move || fileusers::who(&paths, number))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.code().to_string())
+}
+
+/// The page was left: a folder still being searched is let go.
+#[tauri::command]
+fn file_users_stop(number: u64) {
+    fileusers::stop(number);
+}
+
+/// The files or the path on the clipboard, read only when the user pastes.
+#[tauri::command]
+async fn file_users_copied() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(fileusers::copied).await.unwrap_or_default()
+}
+
+/// "Choose a File…" / "Choose a Folder…": Windows' own window. The popup stays open meanwhile.
+#[tauri::command]
+async fn file_users_choose(window: WebviewWindow, folder: bool, title: String) -> Result<Option<String>, String> {
+    let hold = hold_popup_for_prompt(window.app_handle());
+    #[cfg(windows)]
+    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    #[cfg(not(windows))]
+    let owner = 0;
+    hold(true);
+    let chosen = tauri::async_runtime::spawn_blocking(move || fileusers::choose(owner, folder, &title)).await;
+    hold(false);
+    let _ = window.set_focus();
+    chosen.map_err(|e| e.to_string())?
+}
+
+/// "Go to Its Window" of a program that holds a file.
+#[tauri::command]
+fn file_users_show(name: String, pids: Vec<u32>, files: Vec<String>) -> bool {
+    fileusers::show_window(&name, &pids, &files)
 }
 
 #[tauri::command]
@@ -1960,11 +2020,17 @@ pub fn run() {
             get_hardware,
             top_apps_at,
             long_history,
+            long_history_apps,
             set_long_history,
             clear_long_history,
             apps_watch,
             app_detail,
             connections_list,
+            file_users,
+            file_users_stop,
+            file_users_copied,
+            file_users_choose,
+            file_users_show,
             battery_history,
             diagnose,
             diagnose_stop,
