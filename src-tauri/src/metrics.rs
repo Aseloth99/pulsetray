@@ -205,6 +205,9 @@ pub struct Metrics {
     /// Sensor support (lhm.rs): whether it runs and which set-up this PC has. Its readings are not here: they
     /// fill the gaps of the values above (CPU temperature and power, the GPUs' sensors, the drives' temperatures).
     pub sensors: crate::lhm::Report,
+    /// The drive Windows is on; only while the mini gauge shows the disk (filled in by the sampler loop).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sys_drive: Option<DriveSpace>,
     /// Every app, busiest first; only while the Apps page is open (it gets the list in an event of its own).
     #[serde(skip)]
     pub all_apps: Option<Vec<ProcInfo>>,
@@ -378,6 +381,28 @@ impl<T: Send + 'static> Slow<T> {
 }
 
 /// The volumes with their size and file system, one per mount point.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveSpace {
+    pub name: String,
+    pub free: u64,
+    pub total: u64,
+}
+
+/// "C:"
+pub fn system_drive() -> String {
+    std::env::var("SystemDrive").ok().filter(|d| d.len() == 2).unwrap_or_else(|| "C:".into())
+}
+
+/// Free space of the system drive only: a few microseconds, and no other drive is woken for it.
+pub fn system_drive_space() -> Option<DriveSpace> {
+    use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::HSTRING};
+    let name = system_drive();
+    let (mut free, mut total) = (0, 0);
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(format!("{name}\\")), Some(&mut free), Some(&mut total), None) }.ok()?;
+    (total > 0).then_some(DriveSpace { name, free, total })
+}
+
 fn volumes(list: &Disks) -> Vec<DiskInfo> {
     let mut out: Vec<DiskInfo> = Vec::new();
     for d in list.list() {
@@ -842,6 +867,7 @@ impl Sampler {
             wifi: c.wifi.clone(),
             wifi_present: c.wifi_present,
             fps: None, // filled in by the sampler loop when the gauge shows it
+            sys_drive: None,
             top_cpu: c.top_cpu.clone(),
             top_mem: c.top_mem.clone(),
             top_disk: c.top_disk.clone(),

@@ -76,3 +76,15 @@ test("gauge: VRAM keeps the GPU counters on; the latency row follows live sample
   assert.match(hud, /m = e\.payload;\s*dropStalePing\(\);/);
   assert.doesNotMatch(hud, /if \(!running\) \{\s*ping = null;\s*return;/, "continuous mode (running: false) counts too");
 });
+
+test("the net row keeps its arrows and units in place; the disk row has the system drive's free space", () => {
+  const hud = read("src/routes/hud/+page.svelte");
+  assert.match(hud, /\["↓", \.\.\.rateParts\(m\.netDown\)\],\s*\["↑", \.\.\.rateParts\(m\.netUp\)\]/);
+  assert.match(hud, /\.half \{\s*display: grid;\s*grid-template-columns: 10px 26px 28px;/);
+  assert.match(hud, /const d = m\.sysDrive;/);
+  // the window opens as wide as the card
+  const width = /\.card \{[^}]*?width: (\d+)px/s.exec(hud)[1];
+  assert.equal(JSON.parse(read("src-tauri/tauri.conf.json")).app.windows.find((w) => w.label === "hud").width, Number(width));
+  // Rust reads it only for the gauge
+  assert.match(read("src-tauri/src/lib.rs"), /if hud_shown && hud_cfg\.shows\("disk"\) \{\s*m\.sys_drive = metrics::system_drive_space\(\);/);
+});

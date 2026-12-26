@@ -84,3 +84,22 @@ test("the chart header shows the average before the peak, in both languages", ()
   assert.match(i18n, /avgShort: "avg"/);
   assert.match(i18n, /avgShort: "ort"/);
 });
+
+test("a rate for a fixed place never has more than four characters", async () => {
+  const { rateParts } = await lib("format");
+  const cases = [[0, "0 B/s"], [-5, "0 B/s"], [999, "999 B/s"], [1000, "1.0 KB/s"], [2457, "2.4 KB/s"], [20070, "19.6 KB/s"], [102300, "99.9 KB/s"], [102349, "100 KB/s"], [102400, "100 KB/s"], [1023 * 1024, "1.0 MB/s"], [128 * 1048576, "128 MB/s"], [1.2 * 1073741824, "1.2 GB/s"]];
+  for (const [n, want] of cases) assert.equal(rateParts(n).join(" "), want, String(n));
+  for (let n = 1; n < 1e13; n *= 1.037) {
+    const [num, unit] = rateParts(n);
+    assert.ok(num.length <= 4 && unit.length <= 4, `${n}: ${num} ${unit}`);
+  }
+});
+
+test("a drive is short of space under a tenth and under 50 GB", async () => {
+  const { spaceLow } = await lib("format");
+  const GB = 1024 ** 3;
+  assert.equal(spaceLow(170 * GB, 1860 * GB), false);
+  assert.equal(spaceLow(45 * GB, 1860 * GB), true);
+  assert.equal(spaceLow(45 * GB, 240 * GB), false);
+  assert.equal(spaceLow(20 * GB, 240 * GB), true);
+});

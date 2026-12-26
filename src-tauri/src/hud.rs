@@ -101,9 +101,35 @@ pub fn on_screen(pos: Pos, size: (u32, u32), areas: &[Area]) -> bool {
     })
 }
 
+/// Where the gauge goes when its size changes: if it was wholly on a monitor and would now stick out at the right or
+/// the bottom, just far enough back. One that hung over an edge before (put there on purpose) stays where it is.
+pub fn kept_inside(pos: Pos, old: (u32, u32), new: (u32, u32), areas: &[Area]) -> Pos {
+    let inside = |at: Pos, size: (u32, u32), (x, y, w, h): Area| {
+        at.x >= x && at.y >= y && at.x + size.0 as i32 <= x + w as i32 && at.y + size.1 as i32 <= y + h as i32
+    };
+    let Some(&(x, y, w, h)) = areas.iter().find(|&&a| inside(pos, old, a)) else { return pos };
+    Pos { x: pos.x.min(x + w as i32 - new.0 as i32).max(x), y: pos.y.min(y + h as i32 - new.1 as i32).max(y) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_growing_gauge_stays_on_its_monitor() {
+        let areas = [(0, 0, 1920, 1040), (1920, 0, 1280, 1024)];
+        let (old, new) = ((172, 120), (204, 160));
+        let at = |x, y| kept_inside(Pos { x, y }, old, new, &areas);
+        assert_eq!(at(500, 300), Pos { x: 500, y: 300 }, "room enough: not moved");
+        assert_eq!(at(1732, 16), Pos { x: 1716, y: 16 }, "16 px from the right edge");
+        assert_eq!(at(1732, 900), Pos { x: 1716, y: 880 }, "in the corner");
+        assert_eq!(at(1800, 300), Pos { x: 1800, y: 300 }, "across two monitors on purpose");
+        assert_eq!(at(1925, 300), Pos { x: 1925, y: 300 });
+        assert_eq!(kept_inside(Pos { x: 1732, y: 16 }, new, new, &areas), Pos { x: 1732, y: 16 }, "stuck out before");
+        // the next start (the same saved place, now with the new size) moves nothing again
+        assert_eq!(kept_inside(at(1732, 16), old, new, &areas), at(1732, 16));
+        assert_eq!(kept_inside(Pos { x: 0, y: 0 }, (10, 10), (3000, 2000), &areas), Pos { x: 0, y: 0 });
+    }
 
     #[test]
     fn sanitize_keeps_known_items_in_the_chosen_order_and_clamps_opacity() {

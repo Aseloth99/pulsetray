@@ -19,7 +19,7 @@
   } from "#lib/settings.svelte.ts";
   import type { Lang } from "#lib/i18n.ts";
   import { primaryGpu, gpuMemShare, type Metrics, type PingSample } from "#lib/metrics.svelte.ts";
-  import { rate, celsius } from "#lib/format.ts";
+  import { rateParts, celsius, size, spaceLow } from "#lib/format.ts";
 
   /**
    * Desktop mini gauge: a few live numbers in a small always-on-top window (see hud.rs). Its settings come from
@@ -45,7 +45,17 @@
    */
   const alpha = $derived(Math.min(1, Math.max(HUD_MIN_OPACITY, cfg.opacity)));
 
-  type Row = { id: HudItem; label: string; value: string; value2?: string; pct?: number; color: string; tip?: string };
+  /** `pair`: arrow, number, unit, each in a place of its own; `aside`: text at the left, away from the changing value. */
+  type Row = {
+    id: HudItem;
+    label: string;
+    value: string;
+    pair?: [string, string, string][];
+    aside?: { text: string; low: boolean };
+    pct?: number;
+    color: string;
+    tip?: string;
+  };
   const pct = (used: number, total: number) => (total > 0 ? (used / total) * 100 : 0);
 
   /**
@@ -83,10 +93,21 @@
         const p = pct(m.memUsed, m.memTotal);
         out.push({ id, label: "RAM", value: pc(p), pct: p, color: "var(--mem)" });
       } else if (id === "net") {
-        // two lines: one long line changed the card (and window) width every second
-        out.push({ id, label: tr("hudNet"), value: `↓ ${rate(m.netDown)}`, value2: `↑ ${rate(m.netUp)}`, color: "var(--net)" });
+        // side by side, and nothing moves when a number gets longer: arrows and units keep their places
+        out.push({
+          id,
+          label: tr("hudNet"),
+          value: "",
+          pair: [
+            ["↓", ...rateParts(m.netDown)],
+            ["↑", ...rateParts(m.netUp)],
+          ],
+          color: "var(--net)",
+        });
       } else if (id === "disk") {
-        out.push({ id, label: tr("disk"), value: pc(m.diskActive), pct: m.diskActive, color: "var(--disk)" });
+        const d = m.sysDrive;
+        const aside = d && { text: `${d.name} ${size(d.free)} ${tr("free")}`, low: spaceLow(d.free, d.total) };
+        out.push({ id, label: tr("disk"), value: pc(m.diskActive), aside, pct: m.diskActive, color: "var(--disk)" });
       } else if (id === "vram") {
         const g = primaryGpu(m.gpus);
         const share = g ? gpuMemShare(g) : null;
@@ -239,8 +260,13 @@
   {#each rows as r (r.id)}
     <div class="row" title={r.tip || undefined}>
       <span class="k" style="color:var(--k-{r.id})">{r.label}</span>
-      <span class="v">{r.value}</span>
-      {#if r.value2}<span class="v v2">{r.value2}</span>{/if}
+      {#if r.pair}
+        <span class="pair">
+          {#each r.pair as [arrow, num, unit] (arrow)}<span class="half"><i>{arrow}</i><b>{num}</b><u>{unit}</u></span>{/each}
+        </span>
+      {:else}
+        <span class="v">{#if r.aside}<span class={["aside", { low: r.aside.low }]}>{r.aside.text}</span>{/if}{r.value}</span>
+      {/if}
       {#if r.pct != null}
         <span class="bar"><i style="width:{Math.min(100, Math.max(0, r.pct))}%;background:{r.color}"></i></span>
       {/if}
@@ -262,7 +288,7 @@
     flex-direction: column;
     gap: 4px;
     /* fixed width: the window keeps its size while the numbers change */
-    width: 172px;
+    width: 204px;
     padding: 8px 10px;
     border-radius: 12px;
     background: color-mix(in srgb, var(--bg) var(--alpha), transparent);
@@ -423,8 +449,41 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .v2 {
-    grid-column: 2;
+  .pair {
+    display: flex;
+    justify-content: space-between;
+    font-weight: 650;
+    color: var(--text);
+    white-space: nowrap;
+  }
+  /* arrow at the left, the unit's start at a fixed place: only the number between them changes, towards the arrow */
+  .half {
+    display: grid;
+    grid-template-columns: 10px 26px 28px;
+  }
+  .half i {
+    font-style: normal;
+    color: var(--k-net);
+  }
+  .half b {
+    font-weight: inherit;
+    text-align: right;
+  }
+  .half u {
+    text-decoration: none;
+    padding-left: 3px;
+    font-size: 10.5px;
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .aside {
+    float: left;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .aside.low {
+    color: var(--k-fps-low);
   }
   .bar {
     grid-column: 1 / 3;

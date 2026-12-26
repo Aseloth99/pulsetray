@@ -576,10 +576,7 @@ mod win {
         pids
     }
 
-    /// "C:"
-    pub fn system_drive() -> String {
-        std::env::var("SystemDrive").ok().filter(|d| d.len() == 2).unwrap_or_else(|| "C:".into())
-    }
+    pub use crate::metrics::system_drive;
 
     pub fn battery_saver() -> bool {
         use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};

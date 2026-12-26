@@ -268,6 +268,8 @@ export interface Metrics {
   wifiPresent?: boolean;
   /** Frames per second of the app in front (fps.rs); only while the mini gauge shows FPS. */
   fps?: FpsReading | null;
+  /** Free space of the drive Windows is on; only while the mini gauge shows the disk. */
+  sysDrive?: { name: string; free: number; total: number };
   topCpu: Proc[];
   topMem: Proc[];
   topDisk: Proc[];

@@ -14,6 +14,20 @@ export function rate(n: number): string {
   return `${bytes(n)}/s`;
 }
 
+/** A rate for a place of a fixed width: at most four characters and the unit ("9.6", "KB/s"; "128", "MB/s"). */
+export function rateParts(n: number): [string, string] {
+  let v = Math.max(0, n);
+  let i = 0;
+  while (v >= 999.5 && i < SIZE.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return [v.toFixed(i === 0 || v >= 99.95 ? 0 : 1), `${SIZE[i]}/s`];
+}
+
+/** Is a drive short of space: under a tenth of it, and under 50 GB (a tenth of a 2 TB drive is still plenty). */
+export const spaceLow = (free: number, total: number): boolean => free < total * 0.1 && free < 50 * 1024 ** 3;
+
 export function pct(used: number, total: number): number {
   return total > 0 ? Math.min(100, (used / total) * 100) : 0;
 }

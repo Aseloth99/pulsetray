@@ -1593,9 +1593,27 @@ fn set_hud_size(window: WebviewWindow, width: f64, height: f64) {
     }
     let scale = window.scale_factor().unwrap_or(1.0);
     let want = PhysicalSize::new((width.ceil() * scale).round() as u32, (height.ceil() * scale).round() as u32);
-    if window.inner_size().ok() != Some(want) {
-        let _ = window.set_size(want);
+    let Ok(old) = window.inner_size() else { return };
+    if old == want {
+        return;
     }
+    let _ = window.set_size(want);
+    // a gauge at the edge of the screen must not grow out of it (it is wider than in older versions, or has a new row)
+    if let Ok(at) = window.outer_position() {
+        let here = hud::Pos { x: at.x, y: at.y };
+        let fits = hud::kept_inside(here, (old.width, old.height), (want.width, want.height), &work_areas(window.app_handle()));
+        if fits != here {
+            let _ = window.set_position(PhysicalPosition::new(fits.x, fits.y));
+        }
+    }
+}
+
+fn work_areas(app: &AppHandle) -> Vec<hud::Area> {
+    let area = |m: &tauri::Monitor| {
+        let wa = m.work_area();
+        (wa.position.x, wa.position.y, wa.size.width, wa.size.height)
+    };
+    app.available_monitors().unwrap_or_default().iter().map(area).collect()
 }
 
 /// Show / hide the gauge for the current settings and full-screen state; push the settings to its page.
@@ -1644,15 +1662,7 @@ fn monitor_layout(app: &AppHandle) -> Vec<(i32, i32, u32, u32, u64)> {
 /// Where the user left it (if that spot is still on a monitor), else the top-right corner of the primary screen.
 fn place_hud(app: &AppHandle, state: &AppState, w: &WebviewWindow) {
     let size = w.outer_size().map(|s| (s.width, s.height)).unwrap_or((200, 120));
-    let areas: Vec<hud::Area> = app
-        .available_monitors()
-        .unwrap_or_default()
-        .iter()
-        .map(|m| {
-            let wa = m.work_area();
-            (wa.position.x, wa.position.y, wa.size.width, wa.size.height)
-        })
-        .collect();
+    let areas = work_areas(app);
     let saved = *state.hud_pos.lock().unwrap();
     let pos = match saved {
         Some(p) if hud::on_screen(p, size, &areas) => p,
@@ -2378,6 +2388,9 @@ pub fn run() {
                         if want_fps {
                             m.fps = Some(meter.read());
                         }
+                    }
+                    if hud_shown && hud_cfg.shows("disk") {
+                        m.sys_drive = metrics::system_drive_space();
                     }
                     if alert_cfg.any() {
                         let drives = state.hardware.lock().unwrap().as_ref().map(|h| h.drives.clone()).unwrap_or_default();
