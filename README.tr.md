@@ -164,7 +164,8 @@ npm run tauri dev
 | Başlık: **Gelişmiş** anahtarı | Klasik ya da Gelişmiş görünüm |
 | Başlık: sığdırma simgesi (**İçeriğe Göre Sığdır**) ya da bir kenara çift tıklama | paneli kutucukların istediği boyuta getirir (panel o boyutta değilken görünür) |
 | Başlık: iğne simgesi (**Üstte Tut**) | paneli açık tutar; sürüklenir ve yeniden boyutlanır |
-| Başlık: güneş / ay simgesi | hızlı açık / koyu geçişi (Sistem seçimi Ayarlar'da kalır) |
+| Başlık (Gelişmiş görünüm): katman simgesi | Neumorfik ile Cam tasarımı arasında hızlı geçiş |
+| Başlık (Gelişmiş görünüm): güneş / ay simgesi | hızlı açık / koyu geçişi (Sistem seçimi Ayarlar'da kalır) |
 | Başlık: dişli simgesi | Ayarlar |
 | Başlık: saat simgesi ya da **Ctrl+H** | Geçmiş |
 | **Ctrl+F** ya da Uygulamalar'ın altındaki bağlantı | aramalı Tüm Uygulamalar; ikinci sekmesi Bağlantılar |
