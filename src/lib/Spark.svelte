@@ -22,9 +22,8 @@
 
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { tr, pcText } from "./tr";
+  import { tr, pcText, bytes as fmtBytes, rate, num } from "./tr";
   import type { Key } from "./i18n";
-  import { bytes as fmtBytes, rate } from "./format";
   import { tooltip, tip } from "./tipstate.svelte";
   import Icon from "./Icon.svelte";
   import OptionMenu from "./OptionMenu.svelte";
@@ -39,7 +38,7 @@
   type Who = "cpu" | "mem" | "disk" | "gpu";
   type Tops = { from: number; to: number; apps: { name: string; value: number }[] } | null;
   const WHO_TITLE: Record<Who, Key> = { cpu: "whoCpu", mem: "whoMem", disk: "whoDisk", gpu: "whoGpu" };
-  const share = (v: number) => pcText(v.toFixed(v < 10 ? 1 : 0));
+  const share = (v: number) => pcText(num(v, v < 10 ? 1 : 0));
   const WHO_FMT: Record<Who, (v: number) => string> = { cpu: share, gpu: share, mem: (v) => fmtBytes(v), disk: rate };
 
   type V = number | null;

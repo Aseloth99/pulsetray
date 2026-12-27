@@ -4,8 +4,8 @@
   import Spark from "../Spark.svelte";
   import Kv from "../Kv.svelte";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
-  import { tr, pc } from "../tr";
-  import { ghz, cacheSize, celsius, wattsNum } from "../format";
+  import { tr, pc, ghz, cacheSize, wattsNum, num } from "../tr";
+  import { celsius } from "../format";
   import { store, type Metrics } from "../metrics.svelte";
   import { settings } from "../settings.svelte";
   import { tooltip, tip } from "../tipstate.svelte";
@@ -153,10 +153,10 @@
           <Kv label={tr("temperature")} value={celsius(m.cpuTempC)} title={tempTip} />
         {/if}
         {#if m.cpuPowerW != null && show("power") && !inBadge("cpu", badgeShows, "power")}
-          <Kv label={tr("cpuPower")} value="{m.cpuPowerW.toFixed(1)} W" title={powerTip} />
+          <Kv label={tr("cpuPower")} value="{num(m.cpuPowerW, 1)} W" title={powerTip} />
         {/if}
         {#if limit && cpuViewLimited(limit) && show("limit")}
-          <Kv label={tr("limitShort")} value={cpuViewText(limit, tr, pc)} title={cpuViewTip(limit, tr, pc)} tone={cpuViewTone(limit)} />
+          <Kv label={tr("limitShort")} value={cpuViewText(limit, tr, pc)} title={cpuViewTip(limit, tr, pc, num)} tone={cpuViewTone(limit)} />
         {/if}
       </div>
     </div>

@@ -4,12 +4,12 @@
   import Kv from "../Kv.svelte";
   import KvPair from "../KvPair.svelte";
   import { twoCols } from "../kvcols";
-  import { lower, tr, pc, spanText } from "../tr";
+  import { lower, tr, pc, spanText, rate, size, sizePair, num } from "../tr";
   import type { Key } from "../i18n";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
   import Icon from "../Icon.svelte";
   import OptionMenu from "../OptionMenu.svelte";
-  import { rate, pct, size, sizePair, namesSize, celsius, trPossessive } from "../format";
+  import { pct, namesSize, celsius, trPossessive } from "../format";
   import { MAX_TABS, ownsMount, tabLabel, fullLabel, seriesPrefix, diskKey, findDisk } from "../disks";
   import { coveredBy, inBadge, type QuickPick } from "../tiledetail";
   import { driveThrottle, tmtLines, THROTTLE_TEXT, type DriveThrottle } from "../limits";
@@ -88,7 +88,7 @@
     return "";
   }
   /** Decimal units, like the drive makers (TBW warranty) and Samsung Magician / CrystalDiskInfo: 53.9 TB, not 49.0. */
-  const decimal = (n: number) => (n >= 1e12 ? `${(n / 1e12).toFixed(1)} TB` : `${(n / 1e9).toFixed(0)} GB`);
+  const decimal = (n: number) => (n >= 1e12 ? `${num(n / 1e12, 1)} TB` : `${num(n / 1e9)} GB`);
   function summary(h: DiskHealth): string {
     const n = h.nvme;
     if (!n) return "";
@@ -106,7 +106,7 @@
         fill("spareLeft", n.sparePct, n.spareThresholdPct),
         fill("mediaErrors", n.mediaErrors),
         fill("unsafeShutdowns", n.unsafeShutdowns),
-        fill("powerCycles", n.powerCycles.toLocaleString()),
+        fill("powerCycles", count(n.powerCycles)),
         fill("dataRead", decimal(n.readBytes)),
         ...tmtLines(n, tr, spanText, count),
       );

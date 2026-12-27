@@ -4,8 +4,7 @@
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
   import UsageBars from "./UsageBars.svelte";
-  import { tr } from "./tr";
-  import { bytes } from "./format";
+  import { tr, bytes } from "./tr";
   import { settings } from "./settings.svelte";
   import { tip } from "./tipstate.svelte";
   import {

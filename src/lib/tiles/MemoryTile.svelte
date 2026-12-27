@@ -5,8 +5,8 @@
   import Kv from "../Kv.svelte";
   import { twoCols } from "../kvcols";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
-  import { tr, pc } from "../tr";
-  import { bytes, pct, pairBytes } from "../format";
+  import { tr, pc, bytes, pairBytes } from "../tr";
+  import { pct } from "../format";
   import { store, type Metrics } from "../metrics.svelte";
   import { settings } from "../settings.svelte";
   import { caps } from "../caps.svelte";

@@ -346,37 +346,25 @@ class Settings {
     } catch {
       this.firstRun = false; // storage unreadable: better not to act as a fresh install every time
     }
-    const s = load();
-    this.theme = s.theme;
-    this.style = s.style;
-    this.langPref = s.lang;
-    this.advanced = s.advanced;
-    this.autoCheck = s.autoCheck;
-    this.autoUpdate = s.autoUpdate;
-    this.dismissedNotice = s.dismissedNotice;
-    this.pinned = s.pinned;
-    this.hotkey = s.hotkey;
-    this.pingContinuous = s.pingContinuous;
-    this.pingTargets = s.pingTargets;
-    this.sizes = s.sizes;
-    this.tileSets = s.tileSets;
-    this.details = s.details;
-    this.procTab = s.procTab;
-    this.diskTab = s.diskTab;
-    this.procGpu = s.procGpu;
-    this.historySecs = s.historySecs;
-    this.trayIcon = s.trayIcon;
-    this.hud = s.hud;
-    this.alerts = s.alerts;
-    this.diskMonitor = s.diskMonitor;
-    this.csvLog = s.csvLog;
-    this.keepHistory = s.keepHistory;
-    this.csvEvery = s.csvEvery;
-    this.lhm = s.lhm;
-    this.lhmPort = s.lhmPort;
-    this.sensorOfferHidden = s.sensorOfferHidden;
-    this.sensorMigrateHidden = s.sensorMigrateHidden;
-    this.sensorAwakeHidden = s.sensorAwakeHidden;
+    this.take(load());
+  }
+
+  private take({ lang, ...rest }: Stored) {
+    this.langPref = lang;
+    Object.assign(this, rest);
+  }
+
+  /**
+   * "Reset to Defaults". What stays: what the user built or typed (the modules with their order and rows, the ping
+   * targets), what is no matter of taste (Sensor Support with its port and offers: a program is installed for it;
+   * whether a history is kept; the answers given), and how the window stands right now (its view, its size, the pin).
+   */
+  reset() {
+    const { advanced, sizes, pinned, tileSets, details, pingTargets, keepHistory, dismissedNotice } = this;
+    const { lhm, lhmPort, sensorOfferHidden, sensorMigrateHidden, sensorAwakeHidden } = this;
+    const sensors = { lhm, lhmPort, sensorOfferHidden, sensorMigrateHidden, sensorAwakeHidden };
+    this.take({ ...defaults(), advanced, sizes, pinned, tileSets, details, pingTargets, keepHistory, dismissedNotice, ...sensors });
+    this.save();
   }
 
   setAlerts(change: Partial<AlertSettings>) {

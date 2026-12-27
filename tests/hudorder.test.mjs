@@ -80,7 +80,7 @@ test("gauge: VRAM keeps the GPU counters on; the latency row follows live sample
 test("the net row keeps its arrows and units in place; the disk row has the system drive's free space", () => {
   const hud = read("src/routes/hud/+page.svelte");
   assert.match(hud, /\["↓", \.\.\.rateParts\(m\.netDown\)\],\s*\["↑", \.\.\.rateParts\(m\.netUp\)\]/);
-  assert.match(hud, /\.half \{\s*display: grid;\s*grid-template-columns: 10px 26px 28px;/);
+  assert.match(hud, /\.half \{\s*display: grid;\s*grid-template-columns: 10px 26px 34px;/);
   assert.match(hud, /const d = m\.sysDrive;/);
   // the window opens as wide as the card
   const width = /\.card \{[^}]*?width: (\d+)px/s.exec(hud)[1];

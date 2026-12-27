@@ -1,28 +1,41 @@
+/**
+ * Numbers the way the language writes them, as in the other apps: "47,3 MB/sn" and "%38" in Turkish, "47.3 MB/s" and
+ * "38%" in English. The functions here take the language; components use the ones of the same name in tr.ts, which know it.
+ */
 const SIZE = ["B", "KB", "MB", "GB", "TB"];
 
-export function bytes(n: number, digits = 1): string {
+/** A number with its decimals: "12,3" / "12.3". */
+export function num(v: number, digits = 0, lang: string = "en"): string {
+  const s = v.toFixed(digits);
+  return lang === "tr" ? s.replace(".", ",") : s;
+}
+
+/** The second in "MB/s" / "MB/sn". */
+const per = (lang: string) => (lang === "tr" ? "/sn" : "/s");
+
+export function bytes(n: number, digits = 1, lang: string = "en"): string {
   let v = n;
   let i = 0;
   while (v >= 1024 && i < SIZE.length - 1) {
     v /= 1024;
     i++;
   }
-  return `${i === 0 ? v.toFixed(0) : v.toFixed(digits)} ${SIZE[i]}`;
+  return `${num(v, i === 0 ? 0 : digits, lang)} ${SIZE[i]}`;
 }
 
-export function rate(n: number): string {
-  return `${bytes(n)}/s`;
+export function rate(n: number, lang: string = "en"): string {
+  return bytes(n, 1, lang) + per(lang);
 }
 
 /** A rate for a place of a fixed width: at most four characters and the unit ("9.6", "KB/s"; "128", "MB/s"). */
-export function rateParts(n: number): [string, string] {
+export function rateParts(n: number, lang: string = "en"): [string, string] {
   let v = Math.max(0, n);
   let i = 0;
   while (v >= 999.5 && i < SIZE.length - 1) {
     v /= 1024;
     i++;
   }
-  return [v.toFixed(i === 0 || v >= 99.95 ? 0 : 1), `${SIZE[i]}/s`];
+  return [num(v, i === 0 || v >= 99.95 ? 0 : 1, lang), SIZE[i] + per(lang)];
 }
 
 /** Is a drive short of space: under a tenth of it, and under 50 GB (a tenth of a 2 TB drive is still plenty). */
@@ -48,7 +61,7 @@ export function duration(secs: number, u: Units = { d: "d", h: "h", m: "m" }): s
 }
 
 /** "5.6 / 7.2 GB": one shared unit, picked from the total, so it fits narrow tiles. */
-export function pairBytes(used: number, total: number, compact = false): string {
+export function pairBytes(used: number, total: number, compact = false, lang: string = "en"): string {
   let i = 0;
   let t = total;
   while (t >= 1024 && i < SIZE.length - 1) {
@@ -57,25 +70,25 @@ export function pairBytes(used: number, total: number, compact = false): string 
   }
   const div = 1024 ** i;
   const sep = compact ? "/" : " / ";
-  return `${(used / div).toFixed(1)}${sep}${(total / div).toFixed(1)} ${SIZE[i]}`;
+  return `${num(used / div, 1, lang)}${sep}${num(total / div, 1, lang)} ${SIZE[i]}`;
 }
 
 /** Drive sizes with as many decimals as it takes to tell them apart: "46 GB", "4.5 GB", "1.8 TB". */
-export function size(n: number): string {
+export function size(n: number, lang: string = "en"): string {
   let v = n;
   let i = 0;
   while (v >= 1024 && i < SIZE.length - 1) {
     v /= 1024;
     i++;
   }
-  return `${v.toFixed(i > 0 && v < 10 ? 1 : 0)} ${SIZE[i]}`;
+  return `${num(v, i > 0 && v < 10 ? 1 : 0, lang)} ${SIZE[i]}`;
 }
 
 /**
  * Used / total of a drive in the total's unit, precise enough that a nearly full drive doesn't read
  * "2 TB / 2 TB": "1.77 / 1.82 TB", "43.6 / 54.1 GB", "695 / 931 GB".
  */
-export function sizePair(used: number, total: number): string {
+export function sizePair(used: number, total: number, lang: string = "en"): string {
   let i = 0;
   let t = total;
   while (t >= 1024 && i < SIZE.length - 1) {
@@ -84,7 +97,7 @@ export function sizePair(used: number, total: number): string {
   }
   const div = 1024 ** i;
   const digits = i === 0 ? 0 : t < 10 ? 2 : t < 100 ? 1 : 0;
-  return `${(used / div).toFixed(digits)} / ${t.toFixed(digits)} ${SIZE[i]}`;
+  return `${num(used / div, digits, lang)} / ${num(t, digits, lang)} ${SIZE[i]}`;
 }
 
 /** A drive model that already names its size ("Samsung SSD 990 PRO 2TB") doesn't need it again. */
@@ -92,21 +105,21 @@ export function namesSize(model: string): boolean {
   return /\d+(?:[.,]\d+)?\s?(?:TB|GB)\b/i.test(model);
 }
 
-export function ghz(mhz: number): string {
-  return mhz >= 1000 ? `${(mhz / 1000).toFixed(2)} GHz` : `${mhz} MHz`;
+export function ghz(mhz: number, lang: string = "en"): string {
+  return mhz >= 1000 ? `${num(mhz / 1000, 2, lang)} GHz` : `${mhz} MHz`;
 }
 
 /** Cache sizes arrive in KB. */
-export function cacheSize(kb: number): string {
-  return kb >= 1024 ? `${(kb / 1024).toFixed(kb % 1024 === 0 ? 0 : 1)} MB` : `${kb} KB`;
+export function cacheSize(kb: number, lang: string = "en"): string {
+  return kb >= 1024 ? `${num(kb / 1024, kb % 1024 === 0 ? 0 : 1, lang)} MB` : `${kb} KB`;
 }
 
-export function wh(mwh: number): string {
-  return `${(mwh / 1000).toFixed(1)} Wh`;
+export function wh(mwh: number, lang: string = "en"): string {
+  return `${num(mwh / 1000, 1, lang)} Wh`;
 }
 
-export function watts(mw: number): string {
-  return `${(Math.abs(mw) / 1000).toFixed(1)} W`;
+export function watts(mw: number, lang: string = "en"): string {
+  return `${num(Math.abs(mw) / 1000, 1, lang)} W`;
 }
 
 /** Drop vendor noise so long CPU/GPU names fit: "AMD Ryzen 5 7520U with Radeon Graphics" -> "Ryzen 5 7520U". */
@@ -239,4 +252,4 @@ export function pctText(value: number | string, lang: string = "en"): string {
 /** A reading as a whole-number percentage in `lang` (components use `pc` from tr.ts, which knows the language). */
 export const percent = (v: number, lang: string = "en"): string => pctText(v.toFixed(0), lang);
 export const celsius = (v: number): string => `${v.toFixed(0)} °C`;
-export const wattsNum = (w: number): string => `${w.toFixed(w < 10 ? 1 : 0)} W`;
+export const wattsNum = (w: number, lang: string = "en"): string => `${num(w, w < 10 ? 1 : 0, lang)} W`;

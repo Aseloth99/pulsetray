@@ -3,8 +3,8 @@
   import Bar from "../Bar.svelte";
   import Kv from "../Kv.svelte";
   import Spark from "../Spark.svelte";
-  import { tr, dur, pc, pcText } from "../tr";
-  import { watts, wh, pct, wattsNum } from "../format";
+  import { tr, dur, pc, pcText, watts, wh, wattsNum, num } from "../tr";
+  import { pct } from "../format";
   import { store, type Metrics } from "../metrics.svelte";
   import { settings } from "../settings.svelte";
   import Icon from "../Icon.svelte";
@@ -111,7 +111,7 @@
         {#if power && show("power")}<Kv label={powerLabel} value={power} />{/if}
         {#if secsToFull && show("time")}<Kv label={tr("untilFull")} value="~{dur(secsToFull)}" />{/if}
         {#if secsLeft && show("time")}<Kv label={tr("timeLeft")} value="~{dur(secsLeft)}" />{/if}
-        {#if d?.voltageMv && show("voltage")}<Kv label={tr("voltage")} value="{(d.voltageMv / 1000).toFixed(2)} V" />{/if}
+        {#if d?.voltageMv && show("voltage")}<Kv label={tr("voltage")} value="{num(d.voltageMv / 1000, 2)} V" />{/if}
         {#if d?.cycles && show("cycles")}<Kv label={tr("cycles")} value={String(d.cycles)} />{/if}
       </div>
     </div>

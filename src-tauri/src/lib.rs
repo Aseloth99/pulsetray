@@ -1894,14 +1894,16 @@ async fn notify_from_ui(app: AppHandle, title: String, body: String) -> bool {
 
 // ------------------------------------------------------------------ tray tooltip
 
-fn fmt_rate(b: f64) -> String {
-    const U: [&str; 4] = ["B/s", "KB/s", "MB/s", "GB/s"];
+/// "1.5 KB/s" / "1,5 KB/sn" (format.ts `rate`).
+fn fmt_rate(b: f64, lang: &str) -> String {
+    const U: [&str; 4] = ["B", "KB", "MB", "GB"];
     let (mut v, mut i) = (b, 0);
     while v >= 1024.0 && i < U.len() - 1 {
         v /= 1024.0;
         i += 1;
     }
-    if i == 0 { format!("{:.0} {}", v, U[i]) } else { format!("{:.1} {}", v, U[i]) }
+    let n = if i == 0 { format!("{v:.0}") } else { format!("{v:.1}") };
+    if lang == "tr" { format!("{} {}/sn", n.replace('.', ","), U[i]) } else { format!("{n} {}/s", U[i]) }
 }
 
 /// A whole-number percentage the way the language writes it: "41%" in English, "%41" in Turkish (format.ts `percent`).
@@ -1918,8 +1920,8 @@ fn tooltip(m: &Metrics, lang: &str) -> String {
         if tr { "İşlemci" } else { "CPU" },
         fmt_percent(m.cpu_usage as f64, lang),
         fmt_percent(mem, lang),
-        fmt_rate(m.net_down),
-        fmt_rate(m.net_up)
+        fmt_rate(m.net_down, lang),
+        fmt_rate(m.net_up, lang)
     );
     if m.battery.present {
         s.push_str(&format!("\n{} {}", if tr { "Pil" } else { "Battery" }, fmt_percent(m.battery.percent as f64, lang)));
@@ -2167,7 +2169,7 @@ pub fn run() {
             // The windows are created only now (`"create": false` in tauri.conf.json): a page that loads before the
             // state above is managed would have its start-up commands (popup width, pinned, features...) rejected.
             for cfg in app.config().app.windows.clone() {
-                tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?.build()?;
+                app_shell::window::builder(app.handle(), &cfg)?.build()?;
             }
 
             // Ctrl+Alt+P. If another app owns it the registration just fails; Settings shows that.
@@ -2669,9 +2671,10 @@ mod tests {
 
     #[test]
     fn tooltip_formats_rates_and_battery() {
-        assert_eq!(fmt_rate(512.0), "512 B/s");
-        assert_eq!(fmt_rate(1536.0), "1.5 KB/s");
-        assert_eq!(fmt_rate(5.0 * 1024.0 * 1024.0), "5.0 MB/s");
+        assert_eq!(fmt_rate(512.0, "en"), "512 B/s");
+        assert_eq!(fmt_rate(1536.0, "en"), "1.5 KB/s");
+        assert_eq!(fmt_rate(1536.0, "tr"), "1,5 KB/sn");
+        assert_eq!(fmt_rate(5.0 * 1024.0 * 1024.0, "en"), "5.0 MB/s");
         let m = Metrics { cpu_usage: 12.4, mem_used: 5, mem_total: 10, ..Default::default() };
         let t = tooltip(&m, "en");
         assert!(t.contains("CPU 12%") && t.contains("RAM 50%") && !t.contains("Battery"), "{t}");
@@ -2718,7 +2721,7 @@ mod tests {
         m.battery.present = true;
         m.battery.percent = 80;
         assert_eq!(tooltip(&m, "en"), "PulseTray\nCPU 41%  RAM 50%\n↓ 0 B/s  ↑ 0 B/s\nBattery 80%");
-        assert_eq!(tooltip(&m, "tr"), "PulseTray\nİşlemci %41  RAM %50\n↓ 0 B/s  ↑ 0 B/s\nPil %80");
+        assert_eq!(tooltip(&m, "tr"), "PulseTray\nİşlemci %41  RAM %50\n↓ 0 B/sn  ↑ 0 B/sn\nPil %80");
         // any other language code reads as English, like the rest of the backend texts
         assert_eq!(tooltip(&m, ""), tooltip(&m, "en"));
         // the shell cuts a tooltip at 127 UTF-16 units: the longest one stays far below

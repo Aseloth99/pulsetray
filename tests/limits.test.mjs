@@ -8,6 +8,9 @@ const { dict } = await lib("i18n");
 const en = (k) => dict.en[k];
 const trk = (k) => dict.tr[k];
 const pcEn = (v) => `${Math.round(v)}%`;
+const { num } = await lib("format");
+const numTr = (v, d) => num(v, d, "tr");
+const numEn = (v, d) => num(v, d, "en");
 const pcTr = (v) => `%${Math.round(v)}`;
 
 test("every reason and drive state has its words in both languages", () => {
@@ -163,7 +166,7 @@ test("the tiles show the lines only while limited, and the store keeps them a mo
   const cpu = read("src/lib/tiles/CpuTile.svelte");
   assert.match(cpu, /const limit = \$derived\(store\.limits\.cpu\?\.value \?\? store\.limits\.cpuIdle\);/);
   assert.match(cpu, /\{#if limit && cpuViewLimited\(limit\) && show\("limit"\)\}/, "no line while nothing limits it (no \"None\" row)");
-  assert.match(cpu, /value=\{cpuViewText\(limit, tr, pc\)\} title=\{cpuViewTip\(limit, tr, pc\)\} tone=\{cpuViewTone\(limit\)\}/);
+  assert.match(cpu, /value=\{cpuViewText\(limit, tr, pc\)\} title=\{cpuViewTip\(limit, tr, pc, num\)\} tone=\{cpuViewTone\(limit\)\}/);
   const gpu = read("src/lib/tiles/GpuTile.svelte");
   assert.match(gpu, /gpuLine\(store\.limits\.gpus\[g\.luid\]\?\.value \?\? null, g\.sensors\.limitReasons\)/, "per card");
   assert.match(gpu, /value=\{gpuLineText\(lim, tr\)\} title=\{gpuLineTip\(lim, gpu\.name, tr\)\} tone=\{limitTone\(lim\)\}/);
@@ -323,29 +326,29 @@ test("the CPU line from measured limiters: power, current, heat, none; no line w
 });
 
 test("the CPU line's tooltip: what is reached, the limiters like Ryzen Master, and that it is measured", () => {
-  const tip = L.cpuViewTip(L.cpuLimitView(clear, sample(["power"], "smu", smu())), trk, pcTr).split("\n");
+  const tip = L.cpuViewTip(L.cpuLimitView(clear, sample(["power"], "smu", smu())), trk, pcTr, numTr).split("\n");
   assert.match(tip[0], /^Güç sınırı: işlemcinin paket gücü \(PPT\) sınırına dayandı/);
-  assert.equal(tip[1], "PPT 87.6 / 88 W · TDC 61 / 75 A · EDC 90 / 150 A · Sıcaklık 64 / 95 °C");
+  assert.equal(tip[1], "PPT 87,6 / 88 W · TDC 61 / 75 A · EDC 90 / 150 A · Sıcaklık 64 / 95 °C");
   assert.equal(tip[2], "Ölçülen: işlemcinin kendi sınırları (yazılımının SMU tablosu), Sensör Desteği (LibreHardwareMonitor) okuyor.");
   assert.equal(tip.length, 3);
-  const own = L.cpuViewTip(L.cpuLimitView(null, sample(["power"], "smu", smu({ origin: "sensors" }))), trk, pcTr).split("\n");
+  const own = L.cpuViewTip(L.cpuLimitView(null, sample(["power"], "smu", smu({ origin: "sensors" }))), trk, pcTr, numTr).split("\n");
   assert.equal(own.at(-1), "Ölçülen: işlemcinin kendi sınırları, Sensör Desteği yazılımının SMU tablosundan okuyor.", "Sensor Support's SMU helper");
   assert.match(read("src-tauri/src/smu.rs"), /source: "smu", origin: "sensors"/);
-  const en1 = L.cpuViewTip(L.cpuLimitView(null, sample([], "smu", smu({ origin: "hwinfo", ppt: pair(41.2, 88) }))), en, pcEn).split("\n");
+  const en1 = L.cpuViewTip(L.cpuLimitView(null, sample([], "smu", smu({ origin: "hwinfo", ppt: pair(41.2, 88) }))), en, pcEn, numEn).split("\n");
   assert.deepEqual(en1, [
     "The CPU isn't at any of its limits right now.",
     "PPT 41.2 / 88 W · TDC 61 / 75 A · EDC 90 / 150 A · Temperature 64 / 95 °C",
     "Measured: the CPU's own limiters (its firmware's SMU table), read by HWiNFO.",
   ]);
-  const msr = L.cpuViewTip(L.cpuLimitView(null, sample(["thermal"], "msr", { thermalFlag: true, source: "msr", origin: "hwinfo" })), en, pcEn);
+  const msr = L.cpuViewTip(L.cpuLimitView(null, sample(["thermal"], "msr", { thermalFlag: true, source: "msr", origin: "hwinfo" })), en, pcEn, numEn);
   assert.match(msr, /^Temperature limit: /);
   assert.match(msr, /\nMeasured: the CPU's throttle status bits, read by HWiNFO\.$/);
-  const os = L.cpuViewTip(L.cpuLimitView({ pct: 85, flags: 1, reasons: ["thermal"] }, sample(["os"], "os")), trk, pcTr);
+  const os = L.cpuViewTip(L.cpuLimitView({ pct: 85, flags: 1, reasons: ["thermal"] }, sample(["os"], "os")), trk, pcTr, numTr);
   assert.match(os, /tam performansının en çok %85 düzeyinde/);
   assert.match(os, /Performance Limit Flags/);
   assert.doesNotMatch(os, /dayanmıyor|Ölçülen/, "Windows' limit: its own source line only");
-  assert.equal(L.limitersLine(null, en, pcEn), "");
-  assert.equal(L.limitersLine({ edc: { value: null, limit: null, pct: 61.2 }, source: "smu", origin: "hwinfo" }, en, pcEn), "EDC 61%");
+  assert.equal(L.limitersLine(null, en, pcEn, numEn), "");
+  assert.equal(L.limitersLine({ edc: { value: null, limit: null, pct: 61.2 }, source: "smu", origin: "hwinfo" }, en, pcEn, numEn), "EDC 61%");
   for (const k of ["limCpuNone", "limSrcSmuLhm", "limSrcSmuHwinfo", "limSrcMsr", "limCpuNoSource", "limGpuNone", "limGpuSourceAmd", "limGpuSourceIntel"]) {
     assert.ok(dict.en[k] && dict.tr[k], k);
   }

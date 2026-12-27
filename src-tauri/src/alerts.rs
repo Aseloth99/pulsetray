@@ -86,9 +86,11 @@ const HIDDEN_SUSTAIN: Duration = Duration::from_secs(10 * 60);
 /// A hogging app has to stay below the line this long before it can be reported again.
 const HOG_REARM: Duration = Duration::from_secs(2 * 60);
 
-fn gb(bytes: u64) -> String {
+/// A size as the language writes it: "1.8 TB" / "1,8 TB" (format.ts `size`).
+fn gb(bytes: u64, tr: bool) -> String {
     let g = bytes as f64 / (1u64 << 30) as f64;
-    if g >= 1000.0 { format!("{:.1} TB", g / 1024.0) } else if g >= 10.0 { format!("{g:.0} GB") } else { format!("{g:.1} GB") }
+    let s = if g >= 1000.0 { format!("{:.1} TB", g / 1024.0) } else if g >= 10.0 { format!("{g:.0} GB") } else { format!("{g:.1} GB") };
+    if tr { s.replace('.', ",") } else { s }
 }
 
 fn health_rank(status: &str) -> u8 {
@@ -152,7 +154,7 @@ impl Engine {
                 let pct = (d.used as f64 / d.total as f64 * 100.0).floor();
                 let name = d.mount.trim_end_matches(['\\', '/']).to_string();
                 if pct >= cfg.disk_pct as f64 && self.disk_fired.insert(name.clone()) {
-                    let free = gb(d.total.saturating_sub(d.used));
+                    let free = gb(d.total.saturating_sub(d.used), tr);
                     if tr {
                         alert("Disk Dolmak Üzere".into(), format!("{name} %{pct:.0} dolu, {free} boş kaldı."));
                     } else {
@@ -171,7 +173,7 @@ impl Engine {
                 let since = *self.memory_since.get_or_insert(now);
                 if !self.memory_fired && now.duration_since(since) >= SUSTAIN {
                     self.memory_fired = true;
-                    let (used, limit) = (gb(m.commit_used), gb(m.commit_limit));
+                    let (used, limit) = (gb(m.commit_used, tr), gb(m.commit_limit, tr));
                     if tr {
                         alert(
                             "Bellek Sınıra Yaklaştı".into(),
@@ -447,7 +449,7 @@ mod tests {
         let mut nearly = base();
         nearly.disks = vec![DiskInfo { mount: "E:\\".into(), total: 1000 * GIB, used: 997 * GIB, ..Default::default() }];
         let b = Engine::default().check(&cfg, &nearly, &[], t);
-        assert!(b[0].body.starts_with("E: %99 dolu, 3.0 GB boş"), "rounded down, not 100: {}", b[0].body);
+        assert!(b[0].body.starts_with("E: %99 dolu, 3,0 GB boş"), "rounded down, not 100: {}", b[0].body);
         assert!(e.check(&cfg, &m, &[], t).is_empty(), "only once");
         m.disks[0].used = 1660 * GIB; // 89 %: inside the margin, still armed off
         assert!(e.check(&cfg, &m, &[], t).is_empty());

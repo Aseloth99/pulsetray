@@ -10,8 +10,7 @@
   import AppMenu from "../AppMenu.svelte";
   import Icon from "../Icon.svelte";
   import { ms } from "../motion.svelte";
-  import { lower, tr, pcText } from "../tr";
-  import { bytes, rate } from "../format";
+  import { lower, tr, pcText, bytes, rate, num } from "../tr";
   import type { Key } from "../i18n";
   import type { Metrics, Proc } from "../metrics.svelte";
   import { apps } from "../apps.svelte";
@@ -92,7 +91,7 @@
       case "disk":
         return rate(p.disk);
       default:
-        return pcText(value(p).toFixed(1));
+        return pcText(num(value(p), 1));
     }
   };
   // Several GPUs: the GPU tab gets a tab per card (like the GPU tile's), listing the apps by their load on that card
@@ -316,9 +315,9 @@
     display: flex;
     gap: 6px;
   }
-  /* 5.9em = the widest value ("↓ 999.9 KB/s", 69 px at 12 px) */
+  /* 6.4em = the widest value ("↓ 999,9 KB/sn", 76 px at 12 px) */
   b.io .rw {
-    min-width: 5.9em;
+    min-width: 6.4em;
     text-align: right;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;

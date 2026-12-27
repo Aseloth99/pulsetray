@@ -66,7 +66,7 @@ test("every known task of Windows' own programs is explained", () => {
 
 test("the sentences carry the measured numbers", () => {
   const say = (x, lang = "tr") => describe(x, lang);
-  assert.equal(say(ALL[1]).detail, "16 GB belleğin yalnızca 1.2 GB kadarı boş.");
+  assert.equal(say(ALL[1]).detail, "16 GB belleğin yalnızca 1,2 GB kadarı boş.");
   assert.equal(say(ALL[1], "en").detail, "Only 1.2 GB of 16 GB is free.");
   assert.match(say(ALL[0]).detail, /diskten geri okuyor/);
   assert.equal(say(ALL[2]).detail.includes("%92"), true);
@@ -83,8 +83,8 @@ test("the sentences carry the measured numbers", () => {
 });
 
 test("shares are written in the finding's unit", () => {
-  assert.equal(shareText(ALL[0], app("x", 5 * GB), "tr"), "5.0 GB");
-  assert.equal(shareText(ALL[10], app("x", 3 * 2 ** 20), "tr"), "3.0 MB/s");
+  assert.equal(shareText(ALL[0], app("x", 5 * GB), "tr"), "5,0 GB");
+  assert.equal(shareText(ALL[10], app("x", 3 * 2 ** 20), "tr"), "3,0 MB/sn");
   assert.equal(shareText(ALL[3], app("x", 60.2), "tr"), "%60");
   assert.equal(shareText(ALL[3], app("x", 60.2), "en"), "60%");
 });

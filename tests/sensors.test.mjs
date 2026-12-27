@@ -435,7 +435,6 @@ test("the setting is stored, OFF by default, and decides whether the backend ask
   assert.match(settings, /lhm: false,\s+lhmPort: LHM_DEFAULT_PORT,\s+sensorOfferHidden: false,\s+sensorMigrateHidden: false,/, "defaults: off, offers shown");
   assert.match(settings, /\n  lhm = \$state\(false\);/, "off before the stored settings are read, too");
   assert.match(settings, /lhm: raw\.lhm === true,\s+lhmPort: cleanPort\(raw\.lhmPort\),\s+sensorOfferHidden: raw\.sensorOfferHidden === true,\s+sensorMigrateHidden: raw\.sensorMigrateHidden === true,/);
-  assert.match(settings, /this\.sensorOfferHidden = s\.sensorOfferHidden;\s+this\.sensorMigrateHidden = s\.sensorMigrateHidden;/, "loaded");
   assert.match(settings, /sensorOfferHidden: this\.sensorOfferHidden,\s+sensorMigrateHidden: this\.sensorMigrateHidden,/, "saved");
   const page = read("src/routes/+page.svelte");
   assert.match(page, /invoke\("set_sensors", \{ enabled: settings\.lhm, port: settings\.lhmPort \}\)\.catch\(\(\) => \{\}\);/);

@@ -3,7 +3,7 @@
   import Tile from "../Tile.svelte";
   import Spark from "../Spark.svelte";
   import Icon from "../Icon.svelte";
-  import { lower, tr, pcText } from "../tr";
+  import { lower, tr, pcText, num } from "../tr";
   import { clock, mmss } from "../format";
   import { caps } from "../caps.svelte";
   import { settings } from "../settings.svelte";
@@ -59,7 +59,7 @@
   const hasData = $derived(rows.some((r) => r.samples > 0));
 
   const ms = (v: number | null | undefined) =>
-    v === null || v === undefined ? "—" : v < 1 ? "<1" : v.toFixed(v < 10 ? 1 : 0);
+    v === null || v === undefined ? "—" : v < 1 ? "<1" : num(v, v < 10 ? 1 : 0);
   const color = (v: number | null | undefined) =>
     v === undefined
       ? "var(--muted)"

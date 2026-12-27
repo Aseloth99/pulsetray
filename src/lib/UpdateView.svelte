@@ -1,7 +1,6 @@
 <script lang="ts">
   import { update } from "./update.svelte";
-  import { tr, pcText } from "./tr";
-  import { bytes, rate } from "./format";
+  import { tr, pcText, bytes, rate } from "./tr";
   import { notesToText } from "./notes";
   import Icon from "./Icon.svelte";
 
@@ -83,7 +82,7 @@
 <div class="view">
   {#if !offer}
     <section class="card">
-      <p class="state">{tr("upToDate")}</p>
+      <p class="state">{tr("upToDate").replace("{v}", current)}</p>
     </section>
     <div class="actions">
       <button class="btn" onclick={onBack}>{tr("back")}</button>

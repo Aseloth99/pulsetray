@@ -7,10 +7,9 @@
   import { apps } from "./apps.svelte";
   import { shortCommand, type AppRow } from "./applist";
   import type { Connection } from "./connections";
-  import { bytes } from "./format";
   import { settings } from "./settings.svelte";
   import { tip } from "./tipstate.svelte";
-  import { pcText, spanText, tr } from "./tr";
+  import { pcText, spanText, tr, bytes, num } from "./tr";
 
   interface One {
     pid: number;
@@ -110,8 +109,8 @@
   </div>
   <div class="pair">
     <div>
-      <p class="cap"><span>{tr("sortCpu")}</span><b>{pcText(app.cpu.toFixed(1))}</b></p>
-      <Spark data={trail.cpu} {times} windowSecs={span} color="var(--cpu)" height={34} floor={5} fmt={(v) => pcText(v.toFixed(1))} />
+      <p class="cap"><span>{tr("sortCpu")}</span><b>{pcText(num(app.cpu, 1))}</b></p>
+      <Spark data={trail.cpu} {times} windowSecs={span} color="var(--cpu)" height={34} floor={5} fmt={(v) => pcText(num(v, 1))} />
     </div>
     <div>
       <p class="cap"><span>{tr("sortMem")}</span><b>{bytes(app.mem)}</b></p>

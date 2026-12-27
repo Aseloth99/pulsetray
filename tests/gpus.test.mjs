@@ -66,7 +66,6 @@ test("the app list's GPU tabs hang together with the backend and the settings", 
   assert.doesNotMatch(tile, /<(button|span|div)[^>]*\stitle=/);
   const s = read("src/lib/settings.svelte.ts");
   assert.match(s, /procGpu: this\.procGpu,/, "saved");
-  assert.match(s, /this\.procGpu = s\.procGpu;/, "loaded");
   assert.match(s, /procGpu: validGpuKey\(raw\.procGpu\) \? raw\.procGpu : null,/);
   const store = read("src/lib/metrics.svelte.ts");
   assert.match(store, /topGpuByAdapter\?: AdapterProcs\[\];/);

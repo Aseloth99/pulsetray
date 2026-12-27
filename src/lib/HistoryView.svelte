@@ -8,10 +8,9 @@
   import MomentList from "./MomentList.svelte";
   import { niceTop } from "./Spark.svelte";
   import type { Key } from "./i18n";
-  import { bytes, rate } from "./format";
   import { ms } from "./motion.svelte";
   import { settings } from "./settings.svelte";
-  import { pc, spanText, tr } from "./tr";
+  import { pc, spanText, tr, bytes, rate, wattsNum } from "./tr";
   import { HIST_RANGES, blanks, ceiling, recorded, slotAt, slotOfTime, spaced, ticks, type HistRange, type HistView, type Measure } from "./longhist";
 
   const RANGE: Record<HistRange, Key> = { "6h": "hist6h", "24h": "hist24h", "7d": "hist7d", "30d": "hist30d" };
@@ -65,7 +64,6 @@
   const total = $derived(view ? recorded(view) : 0);
 
   const deg = (v: number) => `${Math.round(v)} °C`;
-  const watt = (v: number) => `${v < 10 ? v.toFixed(1) : Math.round(v)} W`;
 
   interface Part {
     key: Measure;
@@ -124,7 +122,7 @@
         { key: "cpuPower", name: tr("cpu"), color: "var(--cpu)" },
         { key: "gpuPower", name: tr("gpu"), color: "var(--gpu)" },
       ],
-      fmt: watt,
+      fmt: wattsNum,
     },
     { id: "battery", title: tr("battery"), parts: [{ key: "battery", name: tr("charge"), color: "var(--bat)" }], fmt: pc, top: 100 },
   ]);

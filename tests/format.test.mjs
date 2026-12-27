@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { lib, read } from "./load.mjs";
 
 const { mean, percent, pctText } = await lib("format");
@@ -58,10 +59,46 @@ test("no tile, chart, gauge or dialog writes its own percent sign", () => {
   }
   // the helpers themselves
   const trts = read("src/lib/tr.ts");
-  assert.match(trts, /export const pc = \(v: number\): string => percent\(v, settings\.lang\);/);
-  assert.match(trts, /export const pcText = .*pctText\(value, settings\.lang\);/);
+  assert.match(trts, /export const pc = \(v: number\): string => F\.percent\(v, settings\.lang\);/);
+  assert.match(trts, /export const pcText = .*F\.pctText\(value, settings\.lang\);/);
   // the big number in the ring: the sign leads in Turkish
   assert.match(read("src/lib/Donut.svelte"), /settings\.lang === "tr"\}<small class="lead">%<\/small>/);
+});
+
+test("numbers are written the language's way: 47,3 MB/sn in Turkish, 47.3 MB/s in English", async () => {
+  const f = await lib("format");
+  const MB = 1024 ** 2;
+  const GB = 1024 ** 3;
+  const both = [
+    [(l) => f.rate(47.3 * MB, l), "47,3 MB/sn", "47.3 MB/s"],
+    [(l) => f.bytes(1.5 * GB, 1, l), "1,5 GB", "1.5 GB"],
+    [(l) => f.bytes(16 * GB, 0, l), "16 GB", "16 GB"],
+    [(l) => f.rateParts(2457, l).join(" "), "2,4 KB/sn", "2.4 KB/s"],
+    [(l) => f.pairBytes(5.6 * GB, 7.2 * GB, false, l), "5,6 / 7,2 GB", "5.6 / 7.2 GB"],
+    [(l) => f.size(4.5 * GB, l), "4,5 GB", "4.5 GB"],
+    [(l) => f.sizePair(1.77 * 1024 * GB, 1.82 * 1024 * GB, l), "1,77 / 1,82 TB", "1.77 / 1.82 TB"],
+    [(l) => f.ghz(3850, l), "3,85 GHz", "3.85 GHz"],
+    [(l) => f.cacheSize(1536, l), "1,5 MB", "1.5 MB"],
+    [(l) => f.wh(48200, l), "48,2 Wh", "48.2 Wh"],
+    [(l) => f.watts(-12340, l), "12,3 W", "12.3 W"],
+    [(l) => f.wattsNum(8.25, l), "8,3 W", "8.3 W"],
+  ];
+  for (const [say, tr, en] of both) assert.deepEqual([say("tr"), say("en")], [tr, en]);
+});
+
+test("components take the numbers from tr.ts, which knows the language, never straight from format.ts", () => {
+  const { readdirSync } = fs;
+  const root = new URL("../src/", import.meta.url);
+  const files = readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".svelte"));
+  assert.ok(files.length > 20);
+  for (const f of files) {
+    const src = read(`src/${f.replaceAll("\\", "/")}`);
+    const names = /import \{ ([^}]*) \} from "[^"]*format(?:\.ts)?"/.exec(src)?.[1].split(", ") ?? [];
+    for (const n of names) assert.ok(!["num", "bytes", "rate", "rateParts", "pairBytes", "size", "sizePair", "ghz", "cacheSize", "wh", "watts", "wattsNum"].includes(n), `${f}: ${n}`);
+    // a decimal written by hand would keep its point in Turkish (a point of an SVG line stays one)
+    const text = src.split("\n").filter((l) => /toFixed\([1-9]/.test(l) && !/\b[xy]\(|[\w\]]\.[xy]\b|points\(/.test(l));
+    assert.deepEqual(text, [], f);
+  }
 });
 
 test("mean averages the readings and skips missing ones", () => {
@@ -92,6 +129,7 @@ test("a rate for a fixed place never has more than four characters", async () =>
   for (let n = 1; n < 1e13; n *= 1.037) {
     const [num, unit] = rateParts(n);
     assert.ok(num.length <= 4 && unit.length <= 4, `${n}: ${num} ${unit}`);
+    assert.ok(rateParts(n, "tr")[1].length <= 5, "KB/sn");
   }
 });
 

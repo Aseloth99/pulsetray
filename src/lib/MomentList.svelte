@@ -5,11 +5,10 @@
   import Icon from "./Icon.svelte";
   import { apps } from "./apps.svelte";
   import { appLabel } from "./applist";
-  import { bytes, rate } from "./format";
   import { orderLists, type Moment, type MomentApp, type MomentKey } from "./longhist";
   import { settings } from "./settings.svelte";
   import { tip } from "./tipstate.svelte";
-  import { pcText, tr } from "./tr";
+  import { pcText, tr, bytes, rate, num } from "./tr";
 
   let {
     from,
@@ -56,7 +55,7 @@
   const TITLE = { cpu: "cpu", ram: "memory", gpu: "gpu", disk: "disk" } as const;
   const ICON = { cpu: "cpu", ram: "memory", gpu: "gpu", disk: "disk" } as const;
   const COLOR = { cpu: "var(--cpu)", ram: "var(--mem)", gpu: "var(--gpu)", disk: "var(--disk)" };
-  const value = (k: MomentKey, v: number) => (k === "ram" ? bytes(v) : k === "disk" ? rate(v) : pcText(v >= 10 ? Math.round(v) : v.toFixed(1)));
+  const value = (k: MomentKey, v: number) => (k === "ram" ? bytes(v) : k === "disk" ? rate(v) : pcText(num(v, v >= 10 ? 0 : 1)));
   const lists = $derived(got ? orderLists(got, first).filter((k) => k !== "disk" || settings.diskMonitor) : []);
   const span = $derived(got?.span ?? Math.round((to - from) / 60_000));
   const long = $derived(span > 1);

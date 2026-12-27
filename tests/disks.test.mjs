@@ -86,5 +86,4 @@ test("the chosen disk tab is kept in the settings", () => {
   assert.doesNotMatch(tile, /let chosen = \$state/, "a plain component state was forgotten on every restart");
   const s = read("src/lib/settings.svelte.ts");
   assert.match(s, /diskTab: this\.diskTab,/, "saved");
-  assert.match(s, /this\.diskTab = s\.diskTab;/, "loaded");
 });

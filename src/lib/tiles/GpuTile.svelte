@@ -6,8 +6,8 @@
   import Kv from "../Kv.svelte";
   import { twoCols } from "../kvcols";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
-  import { tr, pc, pcText } from "../tr";
-  import { bytes, pct, pairBytes, shortName, celsius, wattsNum } from "../format";
+  import { tr, pc, pcText, bytes, pairBytes, wattsNum, ghz } from "../tr";
+  import { pct, shortName, celsius } from "../format";
   import { store, type Metrics, type Gpu } from "../metrics.svelte";
   import { settings } from "../settings.svelte";
   import { caps } from "../caps.svelte";
@@ -35,7 +35,6 @@
       : { label: tr("sharedMem"), used: g.sharedUsed, total: g.sharedTotal };
   }
 
-  const mhz = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(2)} GHz` : `${v} MHz`);
 
   const show = (row: string) => settings.shown("gpu", row);
   const badgeKind = $derived(caps.badge("gpu"));
@@ -126,8 +125,8 @@
           {#if s.powerW != null && show("power") && !inBadge("gpu", shows, "power", gpuPowerSaysMore(s))}
             <Kv label={tr("power")} value={s.powerLimitW ? `${s.powerW.toFixed(0)} / ${s.powerLimitW.toFixed(0)} W` : `${s.powerW.toFixed(0)} W`} />
           {/if}
-          {#if s.coreMhz != null && show("coreClock")}<Kv label={tr("coreClock")} value={mhz(s.coreMhz)} />{/if}
-          {#if s.memMhz != null && show("memClock")}<Kv label={tr("memClock")} value={mhz(s.memMhz)} />{/if}
+          {#if s.coreMhz != null && show("coreClock")}<Kv label={tr("coreClock")} value={ghz(s.coreMhz)} />{/if}
+          {#if s.memMhz != null && show("memClock")}<Kv label={tr("memClock")} value={ghz(s.memMhz)} />{/if}
           {#if show("fan")}
             {#if s.fanPct != null}
               <Kv label={tr("fan")} value={pcText(s.fanPct)} />

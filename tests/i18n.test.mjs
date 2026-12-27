@@ -50,7 +50,7 @@ test("the tray menu texts exist in both languages: Show / Hide / Theme, and the 
 test("the two update boxes and their one hint", () => {
   assert.equal(en.autoCheck, "Check for Updates Automatically");
   assert.equal(en.autoUpdate, "Install Updates Automatically");
-  assert.equal(tr.autoCheck, "Güncellemeleri Otomatik Kontrol Et");
+  assert.equal(tr.autoCheck, "Güncellemeleri Otomatik Denetle");
   assert.equal(tr.autoUpdate, "Güncellemeleri Otomatik Kur");
   assert.equal(tr.autoUpdateHint, "Yeni sürüm bulunduğunda arka planda indirilir ve uygulama kullanılmıyorken kurulur.");
   assert.match(en.autoUpdateHint, /background/);
@@ -58,7 +58,7 @@ test("the two update boxes and their one hint", () => {
 
 test("language: the automatic choice has a base text ending in a bracket (the label adds the detected language)", () => {
   assert.equal(tr.langAuto, "Otomatik (Sistem)");
-  assert.equal(en.langAuto, "Auto (System)");
+  assert.equal(en.langAuto, "Automatic (System)");
 });
 
 // ---- Title Case for control labels (buttons, menu items, headings, switch labels), sentences stay sentences
@@ -154,7 +154,7 @@ test("Turkish texts use 'siz', never 'sen'", () => {
     for (const sentence of v.split(/(?<=\.)\s+/)) assert.doesNotMatch(sentence, tail, `tr.${k}: ${sentence}`);
   }
   assert.equal(tr.noTiles, "Tüm modüller gizli. Ayarlar'dan birini açın.");
-  assert.equal(tr.upToDate, "En son sürümü kullanıyorsunuz");
+  assert.equal(tr.upToDate, "En son sürümü kullanıyorsunuz (v{v}).");
 });
 
 test("an ellipsis is the single character, never three dots", () => {

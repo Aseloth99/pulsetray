@@ -4,7 +4,7 @@
   import { listen } from "@tauri-apps/api/event";
   import "../../app.css";
   import "../../glass.css";
-  import { tr, pc } from "#lib/tr.ts";
+  import { tr, pc, rateParts, size, num } from "#lib/tr.ts";
   import {
     settings,
     GATEWAY,
@@ -19,7 +19,7 @@
   } from "#lib/settings.svelte.ts";
   import type { Lang } from "#lib/i18n.ts";
   import { primaryGpu, gpuMemShare, type Metrics, type PingSample } from "#lib/metrics.svelte.ts";
-  import { rateParts, celsius, size, spaceLow } from "#lib/format.ts";
+  import { celsius, spaceLow } from "#lib/format.ts";
 
   /**
    * Desktop mini gauge: a few live numbers in a small always-on-top window (see hud.rs). Its settings come from
@@ -148,11 +148,11 @@
     const v = f?.fps ?? null;
     const tone = v == null ? "none" : v >= 60 ? "good" : v >= 30 ? "mid" : "low";
     const side =
-      v != null && f?.frameMs != null ? `${f.frameMs.toFixed(1)} ms` : f?.error === "denied" ? tr("fpsNoAccess") : "";
+      v != null && f?.frameMs != null ? `${num(f.frameMs, 1)} ms` : f?.error === "denied" ? tr("fpsNoAccess") : "";
     // the 1 % low, coloured like the frame rate by the same steps (it is the number that shows a stutter)
     const l = v != null ? (f?.low1 ?? null) : null;
     const low = l == null ? null : { num: String(Math.round(l)), tone: l >= 60 ? "good" : l >= 30 ? "mid" : "low" };
-    const lowTip = l == null ? "" : tr("fpsLowTip").replace("{v}", l.toFixed(1));
+    const lowTip = l == null ? "" : tr("fpsLowTip").replace("{v}", num(l, 1));
     const tip = !f
       ? ""
       : f.error === "denied"
@@ -160,7 +160,7 @@
         : f.error
           ? tr("fpsFailed")
           : v != null
-            ? [f.app, `${v.toFixed(1)} FPS`, f.frameMs != null ? `${f.frameMs.toFixed(1)} ms` : ""].filter(Boolean).join(" · ") +
+            ? [f.app, `${num(v, 1)} FPS`, f.frameMs != null ? `${num(f.frameMs, 1)} ms` : ""].filter(Boolean).join(" · ") +
               (lowTip ? `\n${lowTip}` : "")
             : `${f.app ? `${f.app}: ` : ""}${tr("fpsNone")}`;
     return { num: v != null ? String(Math.round(v)) : "—", tone, side, tip, low };
@@ -459,7 +459,7 @@
   /* arrow at the left, the unit's start at a fixed place: only the number between them changes, towards the arrow */
   .half {
     display: grid;
-    grid-template-columns: 10px 26px 28px;
+    grid-template-columns: 10px 26px 34px;
   }
   .half i {
     font-style: normal;

@@ -3,7 +3,7 @@
  * tests/diagnose.test.mjs checks every kind of finding in both languages.
  */
 import { dict, t, type Key, type Lang } from "./i18n";
-import { bytes, percent, rate, size } from "./format";
+import { bytes, num, percent, rate, size } from "./format";
 
 export type Level = "bad" | "warn" | "info";
 
@@ -36,7 +36,7 @@ export const pageOf = (f: Finding) => PAGE[f.id];
 
 const has = (key: string): key is Key => key in dict.en;
 /** "4" / "1.5": without a decimal that says nothing. */
-const short = (v: number) => v.toFixed(1).replace(/\.0$/, "");
+const short = (v: number, lang: Lang) => num(v, Math.abs(v - Math.round(v)) < 0.05 ? 0 : 1, lang);
 export const cleanName = (n: string) => n.replace(/\.exe$/i, "");
 
 /** Which of a finding's wordings fits: a plain busy drive reads differently from one that can't keep up. */
@@ -67,14 +67,14 @@ export function describe(f: Finding, lang: Lang): Words {
     app: app ? cleanName(app.name) : "",
     what: f.what,
     p: percent(f.of > 0 ? (f.value / f.of) * 100 : f.value, lang),
-    n: short(f.value),
+    n: short(f.value, lang),
   };
   if (["memory", "commit", "vram", "space"].includes(f.id)) {
-    fill.a = size(f.value);
-    fill.b = size(f.of);
+    fill.a = size(f.value, lang);
+    fill.b = size(f.of, lang);
   } else if (f.id === "disk") {
     fill.p = percent(f.value, lang);
-    fill.ms = f.of.toFixed(f.of < 10 ? 1 : 0);
+    fill.ms = num(f.of, f.of < 10 ? 1 : 0, lang);
   } else if (f.id === "heat") {
     fill.t = `${f.value.toFixed(0)} °C`;
   } else if (f.id === "app") {
@@ -91,8 +91,8 @@ export function describe(f: Finding, lang: Lang): Words {
 
 /** An app's number in a finding, in the finding's own unit. */
 export function shareText(f: Finding, a: AppShare, lang: Lang): string {
-  if (f.id === "memory") return bytes(a.value);
-  if (f.id === "disk") return rate(a.value);
+  if (f.id === "memory") return bytes(a.value, 1, lang);
+  if (f.id === "disk") return rate(a.value, lang);
   return percent(a.value, lang);
 }
 

@@ -132,12 +132,14 @@ export const cpuViewLimited = (v: CpuLimitView | null): boolean => !!v && (v.rea
 export const sameCpuView = (a: CpuLimitView | null, b: CpuLimitView | null): boolean =>
   a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b));
 
-const num = (v: number) => (Math.abs(v) >= 100 || Number.isInteger(v) ? String(Math.round(v)) : v.toFixed(1));
+/** How the language writes a number with its decimals (tr.ts `num`). */
+type Num = (v: number, digits: number) => string;
+const short = (v: number, num: Num) => num(v, Math.abs(v) >= 100 || Number.isInteger(v) ? 0 : 1);
 
 /** "PPT 87.6 / 88 W", or the share alone where the tool gives only that: "PPT 99%". */
-function pairText(name: string, p: LimiterPair | null | undefined, unit: string, pc: (v: number) => string): string {
+function pairText(name: string, p: LimiterPair | null | undefined, unit: string, pc: (v: number) => string, num: Num): string {
   if (!p) return "";
-  if (p.value != null && p.limit != null) return `${name} ${num(p.value)} / ${num(p.limit)} ${unit}`;
+  if (p.value != null && p.limit != null) return `${name} ${short(p.value, num)} / ${short(p.limit, num)} ${unit}`;
   return `${name} ${pc(p.pct)}`;
 }
 
@@ -152,13 +154,13 @@ export function cpuViewText(v: CpuLimitView, t: (k: Key) => string, pc: (v: numb
 }
 
 /** The measured limiters in one line, like Ryzen Master: "PPT 87.6 / 88 W · TDC 61 / 75 A · EDC 90 / 150 A · Temperature 64 / 95 °C". */
-export function limitersLine(l: Limiters | null, t: (k: Key) => string, pc: (v: number) => string): string {
+export function limitersLine(l: Limiters | null, t: (k: Key) => string, pc: (v: number) => string, num: Num): string {
   if (!l) return "";
   return [
-    pairText("PPT", l.ppt, "W", pc),
-    pairText("TDC", l.tdc, "A", pc),
-    pairText("EDC", l.edc, "A", pc),
-    pairText(t("temperature"), l.thm, "°C", pc),
+    pairText("PPT", l.ppt, "W", pc, num),
+    pairText("TDC", l.tdc, "A", pc, num),
+    pairText("EDC", l.edc, "A", pc, num),
+    pairText(t("temperature"), l.thm, "°C", pc, num),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -175,10 +177,10 @@ export function cpuSourceKey(v: CpuLimitView): Key | null {
 }
 
 /** The tooltip: what is reached (or that nothing is), the limiters' values and limits, Windows' limit, the source. */
-export function cpuViewTip(v: CpuLimitView, t: (k: Key) => string, pc: (v: number) => string): string {
+export function cpuViewTip(v: CpuLimitView, t: (k: Key) => string, pc: (v: number) => string, num: Num): string {
   const lines: string[] = v.reasons.map((r) => t(CPU_MEASURED[r].tip));
   if (!v.reasons.length && !v.os) lines.push(t("limCpuNone"));
-  const values = limitersLine(v.limiters, t, pc);
+  const values = limitersLine(v.limiters, t, pc, num);
   if (values) lines.push(values);
   if (v.os) lines.push(limitTip(t("cpuLimitHead").replace("{n}", pc(v.os.pct)), v.os.reasons, CPU_REASONS, t, "limCpuSource"));
   const src = cpuSourceKey(v);

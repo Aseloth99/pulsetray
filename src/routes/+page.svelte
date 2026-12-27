@@ -70,6 +70,7 @@
   import SettingGroup from "#lib/SettingGroup.svelte";
   import SettingRow from "#lib/SettingRow.svelte";
   import { FIRST_PAGE, navCompact, pageDef, type SettingsPage } from "#lib/settingspages.ts";
+  import { noBrowserMenu } from "#lib/pagekeys.ts";
 
   let view = $state<"main" | "settings" | "battery" | "data" | "diagnose" | "update" | "apps" | "history">("main");
   /** The Apps page's tab, and the page itself (Ctrl+F puts the cursor into its search). */
@@ -792,6 +793,16 @@
     settings.pingTargets = settings.pingTargets.filter((x) => x !== t);
     settings.save();
   }
+  /** "Reset to Defaults": asked in its row; every effect on this page follows the settings by itself. */
+  let resetAsk = $state<"ask" | "done" | null>(null);
+  $effect(() => {
+    if (view !== "settings" || settingsPage !== "general") untrack(() => (resetAsk = null));
+  });
+  function resetSettings() {
+    settings.reset();
+    resetAsk = "done";
+  }
+
   function resetTargets() {
     settings.pingTargets = [...DEFAULT_PING_TARGETS];
     settings.save();
@@ -849,7 +860,7 @@
     {
       idle: "",
       checking: tr("checking"),
-      ok: "✓  " + tr("upToDate"),
+      ok: "✓  " + tr("upToDate").replace("{v}", version),
       failed: "✕  " + tr("checkFailed"),
       dev: tr("devBuild"),
     }[updateState],
@@ -896,6 +907,7 @@
   });
 
   onMount(() => {
+    noBrowserMenu();
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     systemDark = mq.matches;
     const onMq = (e: MediaQueryListEvent) => (systemDark = e.matches);
@@ -1132,15 +1144,7 @@
   const historyKey: Record<number, Key> = { 180: "hist3m", 900: "hist15m", 3600: "hist1h" };
 </script>
 
-<!-- No browser menu (Back / Reload / Save as / Print) in an app window; text fields keep theirs for copy and paste. -->
-<svelte:window
-  onkeydown={onKey}
-  onresize={onResize}
-  oncontextmenu={(e) => {
-    const t = e.target as HTMLElement | null;
-    if (!t?.closest?.("input, textarea, [contenteditable]")) e.preventDefault();
-  }}
-/>
+<svelte:window onkeydown={onKey} onresize={onResize} />
 
 <!-- One tile, used by the main view and by the live preview in Settings > Modules > Customize. -->
 {#snippet tileOf(id: TileId, mm: NonNullable<typeof m>, advMode: boolean, extra: number, onHistory: (page: "battery" | "data" | "apps") => void)}
@@ -1536,6 +1540,24 @@
                       <button class="small-btn" onclick={() => invoke("open_csv_folder").catch(() => {})}>{tr("csvOpen")}</button>
                     </div>
                   {/if}
+                {/snippet}
+              </SettingRow>
+            </SettingGroup>
+            <SettingGroup>
+              <SettingRow icon="undo" title={tr("groupReset")} desc={tr("resetHint")}>
+                {#if resetAsk !== "ask"}
+                  <button class="small-btn" disabled={resetAsk === "done"} onclick={() => (resetAsk = "ask")}>{tr("resetSettings")}</button>
+                {/if}
+                {#snippet body()}
+                  {#if resetAsk === "ask"}
+                    <div class="ask" role="alertdialog" aria-labelledby="reset-ask-title">
+                      <b id="reset-ask-title">{tr("resetAsk")}</b>
+                      <div class="ask-btns">
+                        <button class="small-btn" onclick={() => (resetAsk = null)}>{tr("cancel")}</button>
+                        <button class="small-btn sure" onclick={resetSettings}>{tr("resetYes")}</button>
+                      </div>
+                    </div>
+                  {:else if resetAsk === "done"}<p class="sub">✓&nbsp; {tr("reset_done")}</p>{/if}
                 {/snippet}
               </SettingRow>
             </SettingGroup>

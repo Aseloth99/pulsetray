@@ -103,7 +103,7 @@ test("every row has an icon, a title and one short line of description in both l
   }
   // the names that every app of the family shares stay as they are
   assert.equal(dict.tr.autostart, "Açılışta Başlat");
-  assert.deepEqual([dict.tr.autoCheck, dict.tr.autoUpdate], ["Güncellemeleri Otomatik Kontrol Et", "Güncellemeleri Otomatik Kur"]);
+  assert.deepEqual([dict.tr.autoCheck, dict.tr.autoUpdate], ["Güncellemeleri Otomatik Denetle", "Güncellemeleri Otomatik Kur"]);
 });
 
 test("the row and group components: use:tip, no native tooltips, no blur on the scrolling page", () => {

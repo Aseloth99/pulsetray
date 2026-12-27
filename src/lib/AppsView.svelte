@@ -16,13 +16,12 @@
   import { apps } from "./apps.svelte";
   import { APP_SORTS, Trail, appLabel, findApps, heat, holdOrder, sortApps, type AppRow, type AppSort } from "./applist";
   import type { Connection } from "./connections";
-  import { bytes, rate } from "./format";
   import type { Key } from "./i18n";
   import { watchLeave } from "./leaveguard";
   import type { Metrics } from "./metrics.svelte";
   import { settings } from "./settings.svelte";
   import { tip } from "./tipstate.svelte";
-  import { pcText, tr } from "./tr";
+  import { pcText, tr, bytes, rate, num } from "./tr";
 
   let { m, tab = $bindable("apps"), dropped = null }: { m: Metrics | null; tab?: AppsTab; dropped?: string[] | null } = $props();
 
@@ -116,9 +115,9 @@
       case "disk":
         return a.disk >= 1 ? rate(a.disk) : "–";
       case "cpu":
-        return a.cpu >= 0.05 ? pcText(a.cpu.toFixed(1)) : "–";
+        return a.cpu >= 0.05 ? pcText(num(a.cpu, 1)) : "–";
       case "gpu":
-        return a.gpu >= 0.05 ? pcText(a.gpu.toFixed(1)) : "–";
+        return a.gpu >= 0.05 ? pcText(num(a.gpu, 1)) : "–";
       default:
         return appLabel(a.name);
     }

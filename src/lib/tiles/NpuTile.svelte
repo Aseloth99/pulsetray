@@ -5,8 +5,8 @@
   import Bar from "../Bar.svelte";
   import Kv from "../Kv.svelte";
   import ChartStack, { type ChartDef } from "../ChartStack.svelte";
-  import { tr, pc } from "../tr";
-  import { bytes, pct, pairBytes, shortName } from "../format";
+  import { tr, pc, bytes, pairBytes } from "../tr";
+  import { pct, shortName } from "../format";
   import { store, npuMem, type Metrics, type Npu } from "../metrics.svelte";
   import { settings } from "../settings.svelte";
   import { caps } from "../caps.svelte";
