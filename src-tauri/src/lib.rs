@@ -2169,7 +2169,7 @@ pub fn run() {
             // The windows are created only now (`"create": false` in tauri.conf.json): a page that loads before the
             // state above is managed would have its start-up commands (popup width, pinned, features...) rejected.
             for cfg in app.config().app.windows.clone() {
-                app_shell::window::builder(app.handle(), &cfg)?.build()?;
+                app_shell::window::make(app.handle(), &cfg)?;
             }
 
             // Ctrl+Alt+P. If another app owns it the registration just fails; Settings shows that.
