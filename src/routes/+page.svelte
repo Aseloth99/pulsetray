@@ -70,7 +70,7 @@
   import SettingGroup from "#lib/SettingGroup.svelte";
   import SettingRow from "#lib/SettingRow.svelte";
   import { FIRST_PAGE, navCompact, pageDef, type SettingsPage } from "#lib/settingspages.ts";
-  import { noBrowserMenu } from "#lib/pagekeys.ts";
+  import { mouseBack, noBrowserMenu } from "#lib/pagekeys.ts";
 
   let view = $state<"main" | "settings" | "battery" | "data" | "diagnose" | "update" | "apps" | "history">("main");
   /** The Apps page's tab, and the page itself (Ctrl+F puts the cursor into its search). */
@@ -908,6 +908,7 @@
 
   onMount(() => {
     noBrowserMenu();
+    mouseBack();
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     systemDark = mq.matches;
     const onMq = (e: MediaQueryListEvent) => (systemDark = e.matches);
@@ -1299,7 +1300,7 @@
     </main>
   {:else if view === "update"}
     <header class="top" in:fade={viewIn()}>
-      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} onclick={leaveUpdate}>
+      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} data-back onclick={leaveUpdate}>
         <Icon name="back" />
       </button>
       <h1 class="grow">{tr("updateTitle")}</h1>
@@ -1311,7 +1312,7 @@
     </main>
   {:else if view === "battery"}
     <header class="top" in:fade={viewIn()}>
-      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} onclick={() => (view = "main")}>
+      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} data-back onclick={() => (view = "main")}>
         <Icon name="back" />
       </button>
       <h1 class="grow">{tr("batHistory")}</h1>
@@ -1321,7 +1322,7 @@
     </main>
   {:else if view === "diagnose"}
     <header class="top" in:fade={viewIn()}>
-      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} onclick={() => (view = "main")}>
+      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} data-back onclick={() => (view = "main")}>
         <Icon name="back" />
       </button>
       <h1 class="grow">{tr("diagnose")}</h1>
@@ -1331,7 +1332,7 @@
     </main>
   {:else if view === "history"}
     <header class="top" in:fade={viewIn()}>
-      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} onclick={() => (view = "main")}>
+      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} data-back onclick={() => (view = "main")}>
         <Icon name="back" />
       </button>
       <h1 class="grow">{tr("histTitle")}</h1>
@@ -1341,7 +1342,7 @@
     </main>
   {:else if view === "apps"}
     <header class="top" in:fade={viewIn()}>
-      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} onclick={() => (view = "main")}>
+      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} data-back onclick={() => (view = "main")}>
         <Icon name="back" />
       </button>
       <h1 class="grow">{tr("appsAll")}</h1>
@@ -1351,7 +1352,7 @@
     </main>
   {:else if view === "data"}
     <header class="top" in:fade={viewIn()}>
-      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} onclick={() => (view = "main")}>
+      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} data-back onclick={() => (view = "main")}>
         <Icon name="back" />
       </button>
       <h1 class="grow">{tr("dataUsage")}</h1>
@@ -1361,7 +1362,7 @@
     </main>
   {:else}
     <header class="top" in:fade={viewIn()}>
-      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} onclick={() => (view = "main")}>
+      <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} data-back onclick={() => (view = "main")}>
         <Icon name="back" />
       </button>
       <h1 class="grow">{tr("settings")}</h1>

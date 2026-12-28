@@ -66,6 +66,8 @@ use tauri::{
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 const MARGIN: f64 = 8.0;
+/// After placing the popup: when to look whether it is there (`look_again`). Longer than the few placements of one step.
+const LOOK_AGAIN: Duration = Duration::from_millis(180);
 const DEFAULT_W: u32 = 564;
 /// Popup height before the UI has measured its content (logical pixels).
 const DEFAULT_H: u32 = 744;
@@ -163,6 +165,11 @@ struct AppState {
     trimmed: AtomicBool,
     /// Until when (ms, `now_ms`) the web views stay awake because the pointer was on the tray icon (`warm_up`).
     warm_until: AtomicU64,
+    /// The readings for the tray icon's text, and whether the pointer is on the icon (`hover_tray`).
+    tray_tip: Mutex<String>,
+    /// Counts the popup's placements: only the last one is looked at again.
+    place_turn: AtomicU64,
+    tray_hover: AtomicBool,
     /// Which tiles are on screen right now (pushed from the UI); only those are measured.
     features: Mutex<Features>,
     /// Latency targets, "gateway" or hosts / IPv4 addresses (pushed from the UI).
@@ -1136,6 +1143,27 @@ fn rect_center(r: &Rect) -> Option<(f64, f64)> {
     (s.width >= 1.0 && s.height >= 1.0).then(|| (p.x + s.width / 2.0, p.y + s.height / 2.0))
 }
 
+/// Where the popup belongs after a click on the icon: over the icon. Windows tells the rectangle of its own taskbar's
+/// icon; it is empty for one in the hidden-icons flyout, and somewhere else when another program draws the taskbar (its
+/// button was clicked, not Windows'). Then the pointer says where. A key (`by_key`) says nothing about the pointer.
+fn click_anchor(icon: &Rect, pointer: (f64, f64), by_key: bool) -> (f64, f64) {
+    let Some((x, y)) = rect_center(icon) else { return pointer };
+    let s = icon.size.to_physical::<f64>(1.0);
+    let near = (pointer.0 - x).abs() <= s.width && (pointer.1 - y).abs() <= s.height;
+    if near || by_key { (x, y) } else { pointer }
+}
+
+/// Enter or Space is down: the icon was chosen with the keyboard.
+fn key_pressed() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RETURN, VK_SPACE};
+        [VK_RETURN, VK_SPACE].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Bottom-right corner of the primary monitor's work area: where the tray almost always is.
 fn primary_corner(app: &AppHandle) -> Option<(f64, f64)> {
     let mon = app.primary_monitor().ok().flatten()?;
@@ -1182,10 +1210,15 @@ enum PopupSize {
     Exactly(LogicalSize<f64>),
 }
 
-fn place_popup(window: &WebviewWindow, state: &AppState, (ax, ay): (f64, f64), size: PopupSize) {
-    let Ok(Some(mon)) = window.app_handle().monitor_from_point(ax, ay) else {
+fn place_popup(window: &WebviewWindow, state: &AppState, anchor: (f64, f64), size: PopupSize) {
+    let app = window.app_handle();
+    // The screen the icon was on may be gone or smaller now (another resolution, a remote session that came back): the
+    // popup then stood where it was and took no new size either. The corner by the tray is right on any screen.
+    let on = |(x, y): (f64, f64)| app.monitor_from_point(x, y).ok().flatten().map(|m| (m, (x, y)));
+    let Some((mon, (ax, ay))) = on(anchor).or_else(|| on(primary_corner(app)?)) else {
         return;
     };
+    *state.anchor.lock().unwrap() = Some((ax, ay));
     // Everything is computed with the *target* monitor's scale: the window may still sit on another one.
     let scale = mon.scale_factor();
     let margin = MARGIN * scale;
@@ -1213,16 +1246,46 @@ fn place_popup(window: &WebviewWindow, state: &AppState, (ax, ay): (f64, f64), s
     let y = if ay > (top + bottom) / 2.0 { bottom - h - margin } else { top + margin }.max(top + margin);
     let pos = PhysicalPosition::new(x.round() as i32, y.round() as i32);
 
-    match size {
-        PopupSize::Keep => {
-            let _ = window.set_position(pos);
-        }
-        _ => {
-            let size = PhysicalSize::new(w.round().max(1.0) as u32, h.round().max(1.0) as u32);
-            move_and_resize(window, pos, size, scale);
-        }
-    }
     *state.auto_pos.lock().unwrap() = Some(pos);
+    if let PopupSize::Keep = size {
+        let _ = window.set_position(pos);
+        return;
+    }
+    let size = PhysicalSize::new(w.round().max(1.0) as u32, h.round().max(1.0) as u32);
+    move_and_resize(window, pos, size, scale);
+    look_again(window, state, pos, size, scale);
+}
+
+/// A popup was seen with its new size at its old place, high up on the screen (Dec 2026, in a remote session). Whatever
+/// moved it back: a moment after the last placement we look whether it stands where it was put, and put it there once more.
+fn look_again(window: &WebviewWindow, state: &AppState, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) {
+    let turn = state.place_turn.fetch_add(1, Ordering::SeqCst) + 1;
+    let window = window.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(LOOK_AGAIN);
+        let app = window.app_handle().clone();
+        let state = app.state::<Arc<AppState>>();
+        let ours = || {
+            state.place_turn.load(Ordering::SeqCst) == turn
+                && !state.pinned.load(Ordering::Relaxed)
+                && !is_resizing(&state)
+                && window.is_visible().unwrap_or(false)
+        };
+        let (Ok(p), Ok(s)) = (window.outer_position(), window.outer_size()) else { return };
+        if !ours() || stands((p.x, p.y, s.width, s.height), (pos.x, pos.y, size.width, size.height)) {
+            return;
+        }
+        let was = format!("the popup stood at {},{} {}x{} instead of {},{} {}x{}", p.x, p.y, s.width, s.height, pos.x, pos.y, size.width, size.height);
+        if let Ok(dir) = app.path().app_data_dir() {
+            app_kit::log::tagged(&dir, "popup", &was);
+        }
+        move_and_resize(&window, pos, size, scale);
+    });
+}
+
+/// Is the window where it was put? Windows rounds by a pixel here and there.
+fn stands(is: (i32, i32, u32, u32), put: (i32, i32, u32, u32)) -> bool {
+    is.0.abs_diff(put.0) <= 2 && is.1.abs_diff(put.1) <= 2 && is.2.abs_diff(put.2) <= 2 && is.3.abs_diff(put.3) <= 2
 }
 
 /// Moves and resizes the window in one `SetWindowPos`. As two calls (a move, then a resize) Windows can compose a
@@ -1719,6 +1782,16 @@ fn monitor_layout(app: &AppHandle) -> Vec<(i32, i32, u32, u32, u64)> {
     v
 }
 
+/// The screens are others than a moment ago, and the popup is open.
+fn follow_screen(app: &AppHandle, state: &AppState) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    let gone = || w.outer_position().is_ok_and(|p| !on_a_monitor(app, &p));
+    if is_resizing(state) || (state.pinned.load(Ordering::Relaxed) && !gone()) {
+        return;
+    }
+    position_popup(&w, state, None, size_is_fixed(state));
+}
+
 /// Where the user left it (if that spot is still on a monitor), else the top-right corner of the primary screen.
 fn place_hud(app: &AppHandle, state: &AppState, w: &WebviewWindow) {
     let size = w.outer_size().map(|s| (s.width, s.height)).unwrap_or((200, 120));
@@ -1909,6 +1982,26 @@ fn fmt_rate(b: f64, lang: &str) -> String {
 /// A whole-number percentage the way the language writes it: "41%" in English, "%41" in Turkish (format.ts `percent`).
 fn fmt_percent(v: f64, lang: &str) -> String {
     if lang == "tr" { format!("%{v:.0}") } else { format!("{v:.0}%") }
+}
+
+/// The readings stand in the icon's text only while the pointer is on it. Whatever lists the tray's icons (Windows'
+/// settings, another taskbar, a screen reader) takes that text for the program's name.
+fn hover_tray(tray: &tauri::tray::TrayIcon, on: bool) {
+    let state = tray.app_handle().state::<Arc<AppState>>();
+    state.tray_hover.store(on, Ordering::SeqCst);
+    let tip = if on { state.tray_tip.lock().unwrap().clone() } else { String::new() };
+    let tray = tray.clone();
+    // not from within the icon's own event
+    std::thread::spawn(move || {
+        let _ = tray.set_tooltip(Some(if tip.is_empty() { "PulseTray" } else { &tip }));
+    });
+}
+
+/// Is the pointer on the icon now?
+fn on_the_icon(tray: &tauri::tray::TrayIcon) -> bool {
+    let (Ok(Some(r)), Ok(p)) = (tray.rect(), tray.app_handle().cursor_position()) else { return false };
+    let (at, size) = (r.position.to_physical::<f64>(1.0), r.size.to_physical::<f64>(1.0));
+    (at.x..at.x + size.width).contains(&p.x) && (at.y..at.y + size.height).contains(&p.y)
 }
 
 /// The tray icon's tooltip, in the app's language (the words of the popup's tiles: "İşlemci", "Pil").
@@ -2141,6 +2234,9 @@ pub fn run() {
                 anchor: Mutex::new(None),
                 trimmed: AtomicBool::new(false),
                 warm_until: AtomicU64::new(0),
+                tray_tip: Mutex::default(),
+                place_turn: AtomicU64::new(0),
+                tray_hover: AtomicBool::new(false),
                 features: Mutex::new(Features::default()),
                 ping_targets: Mutex::new(vec![ping::GATEWAY.into(), "1.1.1.1".into(), "8.8.8.8".into()]),
                 ping: Mutex::new(PingState::default()),
@@ -2265,8 +2361,7 @@ pub fn run() {
                     TrayIconEvent::Click { button, button_state: MouseButtonState::Up, rect, position, .. } => {
                         match button {
                             MouseButton::Left => {
-                                // An empty icon rectangle (hidden-icons flyout): the click position is the next best anchor.
-                                let anchor = rect_center(&rect).unwrap_or((position.x, position.y));
+                                let anchor = click_anchor(&rect, (position.x, position.y), key_pressed());
                                 toggle_popup(tray.app_handle(), Some(anchor));
                             }
                             MouseButton::Right => show_menu(tray.app_handle(), (position.x, position.y)),
@@ -2274,7 +2369,12 @@ pub fn run() {
                         }
                     }
                     // The pointer came onto the icon: a click may follow, wake the web views for it.
-                    TrayIconEvent::Enter { .. } | TrayIconEvent::Move { .. } => warm_up(tray.app_handle()),
+                    TrayIconEvent::Move { .. } => warm_up(tray.app_handle()),
+                    TrayIconEvent::Enter { .. } => {
+                        warm_up(tray.app_handle());
+                        hover_tray(tray, true);
+                    }
+                    TrayIconEvent::Leave { .. } => hover_tray(tray, false),
                     _ => {}
                 })
                 .build(app)?;
@@ -2351,6 +2451,7 @@ pub fn run() {
                 let mut loops: u64 = 0;
                 // The screens as the mini gauge last saw them (see `monitor_layout`).
                 let mut hud_layout: Option<Vec<(i32, i32, u32, u32, u64)>> = None;
+                let mut popup_layout = None;
                 std::thread::sleep(Duration::from_millis(500));
                 loop {
                     loops += 1;
@@ -2389,6 +2490,17 @@ pub fn run() {
                         }
                     } else if !hud_shown {
                         hud_layout = None;
+                    }
+                    // The same for an open popup: it goes to the tray's corner of the screen as it is now. A pinned one
+                    // stays where the user left it, as long as that is on a screen.
+                    if visible {
+                        let layout = monitor_layout(&handle);
+                        if popup_layout.as_ref().is_some_and(|l| *l != layout) {
+                            follow_screen(&handle, &state);
+                        }
+                        popup_layout = Some(layout);
+                    } else {
+                        popup_layout = None;
                     }
                     if state.hud_pos_dirty.swap(false, Ordering::Relaxed) {
                         if let Some(pos) = *state.hud_pos.lock().unwrap() {
@@ -2494,6 +2606,10 @@ pub fn run() {
                         }
                         drawn = want;
                     }
+                    // Leaving the icon is not always reported (a touch, a pointer that jumped away).
+                    if state.tray_hover.load(Ordering::SeqCst) && !on_the_icon(&tray) {
+                        hover_tray(&tray, false);
+                    }
                     // The tooltip only needs to be roughly current: refresh it every ~5 s, and only on change.
                     if last_tip.elapsed() >= Duration::from_secs(5) {
                         // (a language switch changes the text, so it shows at the next refresh)
@@ -2504,7 +2620,10 @@ pub fn run() {
                             tip.push_str(&t);
                         }
                         if tip != last_tip_text {
-                            let _ = tray.set_tooltip(Some(tip.clone()));
+                            *state.tray_tip.lock().unwrap() = tip.clone();
+                            if state.tray_hover.load(Ordering::SeqCst) {
+                                let _ = tray.set_tooltip(Some(tip.clone()));
+                            }
                             last_tip_text = tip;
                         }
                         last_tip = Instant::now();
@@ -2571,6 +2690,23 @@ mod tests {
     #[test]
     fn rect_center_is_the_middle_of_a_real_icon_rect() {
         assert_eq!(rect_center(&rect(3000.0, 1400.0, 24, 40)), Some((3012.0, 1420.0)));
+    }
+
+    #[test]
+    fn a_click_on_another_programs_taskbar_counts_where_the_pointer_is() {
+        let icon = rect(2214.0, 1393.0, 32, 32);
+        assert_eq!(click_anchor(&icon, (2225.0, 1410.0), false), (2230.0, 1409.0), "over Windows' own icon: its middle");
+        assert_eq!(click_anchor(&icon, (900.0, 30.0), false), (900.0, 30.0), "a bar at the top");
+        assert_eq!(click_anchor(&icon, (900.0, 30.0), true), (2230.0, 1409.0), "with the keyboard the pointer is anywhere");
+        assert_eq!(click_anchor(&rect(0.0, 0.0, 0, 0), (900.0, 1400.0), false), (900.0, 1400.0));
+    }
+
+    #[test]
+    fn a_window_stands_where_it_was_put() {
+        let put = (1862, 630, 736, 744);
+        assert!(stands(put, put) && stands((1861, 632, 735, 744), put));
+        assert!(!stands((1698, 8, 736, 744), put), "the new size at the old place");
+        assert!(!stands((1862, 630, 1064, 744), put));
     }
 
     #[test]

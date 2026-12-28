@@ -111,7 +111,7 @@ test("Later on the update screen puts the version off; the back arrow and Esc on
   const page = read("src/routes/+page.svelte");
   assert.match(page, /function laterUpdate\(\) \{\s*update\.later\(\);\s*leaveUpdate\(\);\s*\}/);
   assert.match(page, /<UpdateView current=\{version\} onLater=\{laterUpdate\} onBack=\{leaveUpdate\} \/>/);
-  assert.match(page, /aria-label=\{tr\("back"\)\} onclick=\{leaveUpdate\}/);
+  assert.match(page, /aria-label=\{tr\("back"\)\} data-back onclick=\{leaveUpdate\}/);
   const store = read("src/lib/update.svelte.ts");
   assert.match(store, /later\(\) \{\s*if \(!this\.offer\) return;[\s\S]*invoke\("decline_update"\)/);
   // the backend's side (remembered in a file, skipped by the automatic install) is app-shell's, tested in Rust
