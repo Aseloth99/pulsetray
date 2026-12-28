@@ -1,6 +1,7 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
   import { tooltip } from "./tipstate.svelte";
+  import { tipText, tipTop } from "./tiptext";
   import { ms } from "./motion.svelte";
 
   let vw = $state(0);
@@ -8,17 +9,22 @@
   let w = $state(0);
   let h = $state(0);
 
-  /** Below the element by default, flipped above when it would fall off the bottom; kept inside the window. */
+  /** The panel itself: the window around it is wider (its shadow is drawn there). */
+  function panel() {
+    const r = document.querySelector(".shell")?.getBoundingClientRect();
+    const gap = 8;
+    return r ? { left: r.left + gap, top: r.top + gap, right: r.right - gap, bottom: r.bottom - gap } : { left: 12, top: 12, right: vw - 12, bottom: vh - 12 };
+  }
+
+  /** Below the element by default, flipped above when it would fall off the bottom; kept inside the panel. */
   const pos = $derived.by(() => {
     const r = tooltip.rect;
-    const margin = 12;
+    void vw, vh; // the panel moves with the window's size
+    const f = panel();
     const bw = w || 220;
     const bh = h || 40;
-    const left = Math.min(Math.max(r.left + r.width / 2 - bw / 2, margin), Math.max(margin, vw - bw - margin));
-    let top = r.top + r.height + 8;
-    if (tooltip.above && r.top - bh - 8 >= margin) top = r.top - bh - 8;
-    else if (top + bh > vh - margin) top = Math.max(margin, r.top - bh - 8);
-    return { left, top };
+    const left = Math.max(f.left, Math.min(r.left + r.width / 2 - bw / 2, f.right - bw));
+    return { left, top: tipTop({ top: r.top, bottom: r.top + r.height }, bh, f, 8, tooltip.above) };
   });
 </script>
 
@@ -39,7 +45,7 @@
     bind:clientHeight={h}
     style="left:{pos.left}px;top:{pos.top}px;visibility:{w ? 'visible' : 'hidden'}"
   >
-    {tooltip.text}
+    {tipText(tooltip.text)}
   </div>
 {/if}
 
@@ -47,7 +53,11 @@
   .tip {
     position: fixed;
     z-index: 100;
-    max-width: 250px;
+    width: max-content;
+    max-width: min(290px, calc(100vw - 44px));
+    max-height: calc(100vh - 44px);
+    overflow: hidden;
+    box-sizing: border-box;
     padding: 8px 11px;
     border-radius: 12px;
     background: var(--bg);
@@ -55,6 +65,7 @@
     font-size: 11.5px;
     line-height: 1.4;
     white-space: pre-line;
+    overflow-wrap: anywhere;
     box-shadow:
       var(--raised),
       0 0 0 1px color-mix(in srgb, var(--lo) 55%, transparent);
