@@ -29,7 +29,7 @@ const GPU_FIELDS: [string, (s: Metrics["gpus"][number]["sensors"]) => unknown, K
   ["coreClock", (s) => s.coreMhz, "capGpuSensor"],
   ["memClock", (s) => s.memMhz, "capGpuSensor"],
   ["fan", (s) => s.fanPct ?? s.fanRpm, "capGpuSensor"],
-  // why the card runs below full clock: only NVIDIA's driver says ([] when nothing limits it)
+  // why the card runs below full clock, where the driver's word can be relied on ([] when nothing limits it)
   ["limit", (s) => s.limitReasons, "capGpuLimit"],
 ];
 

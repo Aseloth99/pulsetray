@@ -240,7 +240,7 @@ export const dict = {
     capDriveHealth: "None of the drives reports health data.",
     capNoPagefile: "The page file is turned off.",
     capNotReported: "Windows doesn't report it on this PC.",
-    capGpuLimit: "This card's driver doesn't say why it runs below full clock (NVIDIA, AMD and Intel drivers can).",
+    capGpuLimit: "Why this card runs below full clock isn't known: its driver doesn't say, or it is AMD graphics built into the processor, where that report can't be relied on.",
     capDriveThrottle: "None of the drives reports its heat slowdowns (NVMe drives do).",
     absentBattery: "This PC has no battery",
     absentWifi: "This PC has no Wi-Fi adapter",
@@ -597,9 +597,9 @@ export const dict = {
     limitRow: "Throttling",
     limitShort: "Limit",
     limitRowCpuTip:
-      "Always shown where the CPU's limit is measured (Sensor Support or HWiNFO reading its own limiters), reading \"None\" while nothing limits it; otherwise only while Windows reports a limit. Never estimated.",
+      "Shown only while something holds the CPU back: read from its own limiters where Sensor Support or HWiNFO measures them, otherwise from what Windows reports. Never estimated.",
     limitRowGpuTip:
-      "Always shown where the card's driver says why it holds its clock back (NVIDIA, AMD, Intel), reading \"None\" while nothing limits it; not shown where the driver doesn't say.",
+      "Shown only while something holds the card back, as its driver reports it (NVIDIA, separate AMD cards, Intel). Not shown for AMD graphics built into the processor: that report can't be relied on there.",
     limHeat: "Heat",
     limPower: "Power limit",
     limDependency: "Dependency",
@@ -1010,7 +1010,7 @@ export const dict = {
     capDriveHealth: "Disklerin hiçbiri sağlık bilgisi vermiyor.",
     capNoPagefile: "Sayfa dosyası kapalı.",
     capNotReported: "Windows bu bilgisayarda bildirmiyor.",
-    capGpuLimit: "Bu kartın sürücüsü tam saat hızının altında çalışmanın nedenini bildirmiyor (NVIDIA, AMD ve Intel sürücüleri bildirebilir).",
+    capGpuLimit: "Bu kartın neden tam saat hızının altında çalıştığı bilinmiyor: sürücüsü bildirmiyor ya da kart işlemciye gömülü bir AMD; orada bu bilgi güvenilir değil.",
     capDriveThrottle: "Disklerin hiçbiri ısıdan yavaşlamasını bildirmiyor (NVMe diskler bildirir).",
     absentBattery: "Bu bilgisayarda pil yok",
     absentWifi: "Bu bilgisayarda Wi-Fi yok",
@@ -1366,9 +1366,9 @@ export const dict = {
     limitRow: "Sınırlama",
     limitShort: "Sınır",
     limitRowCpuTip:
-      "İşlemcinin sınırı ölçülüyorsa (kendi sınırlarını okuyan Sensör Desteği ya da HWiNFO) hep görünür, sınır yokken \"Yok\" yazar; yoksa yalnızca Windows bir sınır bildirdiğinde görünür. Hiçbir zaman tahmin edilmez.",
+      "Yalnızca işlemciyi bir şey sınırlarken görünür: Sensör Desteği ya da HWiNFO ölçüyorsa işlemcinin kendi sınırlarından, yoksa Windows'un bildirdiğinden okunur. Hiçbir zaman tahmin edilmez.",
     limitRowGpuTip:
-      "Kartın sürücüsü saat hızını neden tuttuğunu bildiriyorsa (NVIDIA, AMD, Intel) hep görünür, sınır yokken \"Yok\" yazar; sürücü bildirmiyorsa görünmez.",
+      "Yalnızca kartı bir şey sınırlarken görünür; nedenini kartın sürücüsü bildirir (NVIDIA, ayrı AMD kartları, Intel). İşlemciye gömülü AMD kartlarında bu bilgi güvenilir olmadığı için gösterilmez.",
     limHeat: "Isı",
     limPower: "Güç sınırı",
     limDependency: "Bağımlılık",

@@ -256,8 +256,10 @@ test("the CPU limit is read only while it can be seen (the popup, the command li
 });
 
 test("the wording: what limits the CPU, and when the rows appear", () => {
-  assert.match(dict.tr.limitRowCpuTip, /hep görünür, sınır yokken "Yok" yazar; yoksa yalnızca Windows bir sınır bildirdiğinde görünür\. Hiçbir zaman tahmin edilmez\.$/);
-  assert.match(dict.tr.limitRowGpuTip, /hep görünür, sınır yokken "Yok" yazar; sürücü bildirmiyorsa görünmez\.$/);
+  assert.match(dict.tr.limitRowCpuTip, /^Yalnızca işlemciyi bir şey sınırlarken görünür: .*Hiçbir zaman tahmin edilmez\.$/);
+  assert.match(dict.tr.limitRowGpuTip, /^Yalnızca kartı bir şey sınırlarken görünür; .*İşlemciye gömülü AMD kartlarında .*gösterilmez\.$/);
+  // the tiles have no "None" row, so nothing may promise one
+  for (const lang of ["en", "tr"]) for (const k of ["limitRowCpuTip", "limitRowGpuTip"]) assert.doesNotMatch(dict[lang][k], /"(None|Yok)"/, `${lang}.${k}`);
   // nothing anywhere speaks of an estimate any more
   for (const lang of ["en", "tr"]) {
     for (const [k, v] of Object.entries(dict[lang])) {

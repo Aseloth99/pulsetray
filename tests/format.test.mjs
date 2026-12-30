@@ -122,6 +122,19 @@ test("the chart header shows the average before the peak, in both languages", ()
   assert.match(i18n, /avgShort: "ort"/);
 });
 
+test("a narrow chart header drops whole values, never half of one: the peak stays", () => {
+  const spark = read("src/lib/Spark.svelte");
+  const main = spark.match(/\.read\.wrap \.main \{([^}]*)\}/)?.[1] ?? "";
+  // the average and the peak wrap, and the last line (the peak) is the one the clipped row shows
+  assert.match(main, /flex-wrap: wrap;/);
+  assert.match(main, /align-content: flex-end;/);
+  assert.match(main, /height: 1\.3em;/);
+  assert.match(spark, /<span class="avg">[\s\S]*?\{SEP\}<\/span>\{\/if\}<span class="top"/, "each value a box of its own");
+  // a plain space at the edge of such a box is dropped ("tepe %100· 3 dk")
+  assert.match(spark, /const SEP = "\\u00a0·\\u00a0";/);
+  assert.match(spark, /<span class="ago">\{SEP\}/);
+});
+
 test("a rate for a fixed place never has more than four characters", async () => {
   const { rateParts } = await lib("format");
   const cases = [[0, "0 B/s"], [-5, "0 B/s"], [999, "999 B/s"], [1000, "1.0 KB/s"], [2457, "2.4 KB/s"], [20070, "19.6 KB/s"], [102300, "99.9 KB/s"], [102349, "100 KB/s"], [102400, "100 KB/s"], [1023 * 1024, "1.0 MB/s"], [128 * 1048576, "128 MB/s"], [1.2 * 1073741824, "1.2 GB/s"]];

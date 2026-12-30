@@ -157,7 +157,8 @@ shows no limit reached; null (with limit_source null) = nothing measures it here
 power limit without telling Windows (cpu.limit reads 100 there), and the limiters need HWiNFO (or, in the app, \
 Sensor Support: its SMU helper on a Ryzen 9000, which the command line does not read). gpus[].limit_reasons lists why a \
 card runs below full clock, as its driver reports it (limit_source driver): NVIDIA (NVML), AMD (ADL's throttler \
-status, where the driver reports it) and Intel (Level Zero Sysman); power, current, thermal, voltage, hwThermal, \
+status, separate cards only: for graphics built into a processor it does not hold what its names say, so it is null) \
+and Intel (Level Zero Sysman); power, current, thermal, voltage, hwThermal, \
 hwSlowdown, powerBrake, dependency; [] = nothing limits it; null = the driver doesn't say. An Intel card's \
 limit_source off (limit_reasons null): Level Zero is switched off on this PC because its first call once never came \
 back (PulseTray crashed in it); the file levelzero.off in PulseTray's data folder (%APPDATA%\\com.pulsetray.app) \

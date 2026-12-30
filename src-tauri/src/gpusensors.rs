@@ -5,7 +5,7 @@
 //!   core clock. Works for any driver that implements it; integrated GPUs often leave fields at 0.
 //! * NVIDIA's NVML (nvml.dll ships with the driver): adds power draw / power limit, why the card holds its clock
 //!   back (`limit_reasons`) and fills gaps.
-//! * Why an AMD card holds its clock back: AMD's ADL (adl.rs); an Intel one: Level Zero Sysman (levelzero.rs). Both
+//! * Why an AMD card holds its clock back: AMD's ADL (adl.rs, separate cards only); an Intel one: Level Zero Sysman (levelzero.rs). Both
 //!   only where the driver reports it; nothing is ever worked out from temperatures or power.
 //!
 //! Every value is optional; a field that a driver doesn't report simply stays None and the UI hides it.

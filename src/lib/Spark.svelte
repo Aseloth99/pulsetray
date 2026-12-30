@@ -202,6 +202,8 @@
       .replace("{m}", String(Math.floor(secs / 60)))
       .replace("{s}", String(secs % 60));
   }
+  /** Between the header's values, each a box of its own: a plain space at a box's edge would be dropped. */
+  const SEP = "\u00a0·\u00a0";
   const readout = (p: P) => (fmt ? `${fmt(p.v as number)} · ${ago(p)}` : "");
   const scale = $derived(fmt ? fmt(top).replace(/\.0+(?=\D|$)/, "") : "");
 
@@ -292,8 +294,11 @@
         <span class="read"><b>{fmt(synced.v as number)}</b> · {ago(synced)}</span>
       {:else if peak && (peak.v as number) > 0}
         <span class="read wrap"
-          ><span class="main">{#if average != null}{tr("avgShort")} <b>{fmt(average)}</b>{" · "}{/if}{tr("peak")} <b>{fmt(peak.v as number)}</b></span
-          ><span class="ago">{" · "}{ago(peak)}</span></span
+          ><span class="main"
+            >{#if average != null}<span class="avg">{tr("avgShort")} <b>{fmt(average)}</b>{SEP}</span>{/if}<span class="top"
+              >{tr("peak")} <b>{fmt(peak.v as number)}</b></span
+            ></span
+          ><span class="ago">{SEP}{ago(peak)}</span></span
         >
       {/if}
     </div>
@@ -406,8 +411,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* average and peak always stay; "how long ago" wraps out of the clipped line when there is no room for all of it
-     (a half-cut "1 dk 39 s…" says nothing) */
+  /* No half-cut values ("1 dk 39 s…", "tepe 322,3 M…"): what has no room leaves whole. "How long ago" goes first (it
+     wraps below the clipped line), then the average (it wraps above it: the last line is the one that shows); the
+     peak always stays. */
   .read.wrap {
     display: flex;
     flex-wrap: wrap;
@@ -416,6 +422,15 @@
     line-height: 1.3;
   }
   .read.wrap .main {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-content: flex-end;
+    height: 1.3em;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .read.wrap .top {
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;

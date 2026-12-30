@@ -4,14 +4,12 @@
  * * CPU: measured only (cpulimit.rs): an AMD Ryzen's own limiters (PPT, TDC, EDC, temperature) or the CPU's throttle
  *   status bits, as Sensor Support or HWiNFO read them; Windows' processor power management (pdh.rs `CpuLimit`) when
  *   it reports a limit. Nothing measured: no line, nothing guessed.
- * * GPU: what the driver reports: NVIDIA (NVML), AMD (ADL's throttler status), Intel (Level Zero); other cards say
- *   nothing, and nothing is guessed.
+ * * GPU: what the driver reports: NVIDIA (NVML), a separate AMD card (ADL's throttler status), Intel (Level Zero);
+ *   other cards say nothing (AMD graphics built into a processor either: adl.rs), and nothing is guessed.
  * * Disk: an NVMe drive slowing itself down to cool off (diskhealth.rs `mark_throttling`), or at its warning
  *   temperature.
  *
- * Where a part's limit is measured the line is always there ("None" while nothing limits it), so the tile doesn't
- * grow and shrink with every heavy load; where it isn't, there is no line (Windows' own CPU limit and the drives'
- * slowdowns appear only while they happen).
+ * The tiles show a line only while something limits the part (kept a few seconds longer, `hold`); no "None" row.
  */
 import type { Key } from "./i18n";
 
