@@ -23,7 +23,7 @@ use windows::Wdk::Graphics::Direct3D::{
     KMTQAITYPE_NODEPERFDATA,
 };
 use windows::Win32::Foundation::{FreeLibrary, HMODULE, LUID};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
 
 #[derive(Serialize, Clone, Default, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -188,9 +188,9 @@ unsafe fn sym<T: Copy>(lib: HMODULE, name: &[u8]) -> Option<T> {
 fn load_nvml() -> Option<Nvml> {
     unsafe {
         let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
-        let lib = ["nvml.dll", "C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvml.dll"]
-            .iter()
-            .find_map(|p| LoadLibraryW(PCWSTR(wide(p).as_ptr())).ok())?;
+        // (from Windows' own folder, never from the one PulseTray lies in; old drivers put it next to nvidia-smi)
+        let from = |p: &str, how| LoadLibraryExW(PCWSTR(wide(p).as_ptr()), None, how).ok();
+        let lib = from("nvml.dll", LOAD_LIBRARY_SEARCH_SYSTEM32).or_else(|| from("C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvml.dll", LOAD_WITH_ALTERED_SEARCH_PATH))?;
         let init: FnInit = sym(lib, b"nvmlInit_v2\0")?;
         if init() != 0 {
             let _ = FreeLibrary(lib);

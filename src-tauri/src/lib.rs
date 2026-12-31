@@ -1,4 +1,5 @@
 mod adl;
+mod admin;
 mod apps;
 mod appdetail;
 mod alerts;
@@ -363,6 +364,30 @@ async fn sensors_remove(app: AppHandle) -> Result<(), String> {
         .map_err(|e| e.code().to_string())
 }
 
+/// Whether PulseTray runs as administrator, or could with a "Yes" to Windows.
+#[tauri::command]
+fn admin_rights() -> admin::Rights {
+    admin::rights()
+}
+
+/// "Restart as Administrator": Windows asks; on "Yes" this PulseTray ends and the new one, which waits for that, shows its
+/// panel. "declined" and any other error leave everything as it was.
+#[tauri::command]
+async fn restart_as_admin(window: WebviewWindow) -> Result<(), String> {
+    if admin::rights() != admin::Rights::Can {
+        return Err("cannot".into());
+    }
+    let app = window.app_handle().clone();
+    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let hold = hold_popup_for_prompt(&app);
+    // (a start at sign-in stays in the tray; this one was asked for)
+    let args: Vec<String> = std::env::args().skip(1).filter(|a| a != "--minimized").collect();
+    let args = settle::restart_args(&args, std::process::id());
+    tauri::async_runtime::spawn_blocking(move || admin::start_again(&args, owner, &hold)).await.map_err(|e| e.to_string())??;
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 fn get_hardware(state: AppStateRef<'_>) -> Option<Hardware> {
     state.hardware.lock().unwrap().clone()
@@ -496,7 +521,7 @@ fn open_csv_folder() -> bool {
     if std::fs::create_dir_all(&dir).is_err() {
         return false;
     }
-    std::process::Command::new("explorer.exe").arg(&dir).spawn().is_ok()
+    admin::explorer(&format!("\"{}\"", dir.display()))
 }
 
 /// Battery history page: Windows' battery report, at most every 10 minutes unless `force`.
@@ -601,49 +626,34 @@ fn get_notice(state: AppStateRef<'_>) -> Option<remote_notice::Notice> {
 /// Opens a link from an announcement or the help line in the default browser. Only https links on
 /// macik.com.tr are accepted (the same rule as for update downloads).
 #[tauri::command]
-fn open_site(url: String) -> bool {
+async fn open_site(url: String) -> bool {
     if !updater::validate_url(&url) {
         return false;
     }
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let wide: Vec<u16> = url.trim().encode_utf16().chain(std::iter::once(0)).collect();
-    let r = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL) };
-    r.0 as isize > 32
+    admin::open_address(url.trim())
 }
 
 /// The Wi-Fi tile's "Open Location Settings": Windows' Settings > Privacy & security > Location, where "Let desktop apps
 /// access your location" lets the network name and signal through (wifiaccess.rs). A fixed address; nothing comes from
 /// the page. PulseTray itself never asks for the permission.
 #[tauri::command]
-fn open_location_settings() -> bool {
-    use windows::core::w;
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let r = unsafe { ShellExecuteW(None, w!("open"), w!("ms-settings:privacy-location"), None, None, SW_SHOWNORMAL) };
-    r.0 as isize > 32
+async fn open_location_settings() -> bool {
+    admin::open_address("ms-settings:privacy-location")
 }
 
 /// The pages of Windows' Settings that "Why Is It Slow?" offers. A fixed list: the page only names one of them.
-fn windows_page(page: &str) -> Option<windows::core::PCWSTR> {
-    use windows::core::w;
+fn windows_page(page: &str) -> Option<&'static str> {
     Some(match page {
-        "storage" => w!("ms-settings:storagesense"),
-        "power" => w!("ms-settings:powersleep"),
-        "update" => w!("ms-settings:windowsupdate"),
+        "storage" => "ms-settings:storagesense",
+        "power" => "ms-settings:powersleep",
+        "update" => "ms-settings:windowsupdate",
         _ => return None,
     })
 }
 
 #[tauri::command]
-fn open_windows_page(page: String) -> bool {
-    use windows::core::w;
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let Some(uri) = windows_page(&page) else { return false };
-    let r = unsafe { ShellExecuteW(None, w!("open"), uri, None, None, SW_SHOWNORMAL) };
-    r.0 as isize > 32
+async fn open_windows_page(page: String) -> bool {
+    windows_page(&page).is_some_and(admin::open_address)
 }
 
 /// The measurement in progress: a new one, or leaving the page, ends the one before.
@@ -2320,7 +2330,9 @@ pub fn run() {
         std::process::exit(code);
     }
     start::begin();
+    admin::prepare();
     start::wait_for_previous_instance();
+    settle::wait_for_its_web_views();
     let context = tauri::generate_context!();
     // The first starts after an update are on probation: a new version that keeps dying is rolled back.
     if updater::startup_guard(&context.config().identifier) {
@@ -2412,6 +2424,8 @@ pub fn run() {
             proc_control_info,
             set_proc_priority,
             set_proc_affinity,
+            admin_rights,
+            restart_as_admin,
             set_tray_icon,
             set_hud,
             get_hud,
@@ -2441,6 +2455,9 @@ pub fn run() {
                 }
             }
             let dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("PulseTray"));
+            if let Err(e) = admin::let_ordinary_starts_in(&app.config().identifier) {
+                app_kit::log::tagged(&dir, "admin", &format!("an ordinary start may run next to this one: {e}"));
+            }
             let state = Arc::new(AppState {
                 latest: Mutex::new(Metrics::default()),
                 hardware: Mutex::new(None),
@@ -2504,7 +2521,15 @@ pub fn run() {
             // The windows are created only now (`"create": false` in tauri.conf.json): a page that loads before the
             // state above is managed would have its start-up commands (popup width, pinned, features...) rejected.
             for cfg in app.config().app.windows.clone() {
-                app_shell::window::make(app.handle(), &cfg)?;
+                if let Err(e) = admin::with_patience(Duration::from_secs(8), || app_shell::window::make(app.handle(), &cfg)) {
+                    // better an ordinary PulseTray than none
+                    let exe = std::env::current_exe().ok().filter(|_| admin::rights() == admin::Rights::Admin);
+                    let args = settle::restart_args(&[], std::process::id());
+                    if exe.is_some_and(|exe| admin::start_ordinary(&exe, &args).is_ok()) {
+                        std::process::exit(0);
+                    }
+                    return Err(e.into());
+                }
             }
 
             // Ctrl+Alt+P. If another app owns it the registration just fails; Settings shows that.

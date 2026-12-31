@@ -10,7 +10,6 @@
 
 use quick_xml::events::Event;
 use serde::Serialize;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
@@ -265,9 +264,7 @@ fn decode(bytes: &[u8]) -> String {
 pub fn generate(days: u32) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let exe = std::env::var_os("SystemRoot")
-        .map(|r| PathBuf::from(r).join("System32").join("powercfg.exe"))
-        .unwrap_or_else(|| PathBuf::from("powercfg.exe"));
+    let exe = crate::admin::windows_folder().join("System32").join("powercfg.exe");
     let path = std::env::temp_dir().join(format!("pulsetray-batteryreport-{}.xml", std::process::id()));
     let mut child = std::process::Command::new(exe)
         .args(["/batteryreport", "/xml", "/duration", &days.to_string(), "/output"])

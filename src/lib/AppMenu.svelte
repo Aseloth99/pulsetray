@@ -4,7 +4,9 @@
   import { invoke } from "@tauri-apps/api/core";
   import Icon from "./Icon.svelte";
   import { tr } from "./tr";
+  import { admin } from "./admin.svelte";
   import { apps } from "./apps.svelte";
+  import type { Key } from "./i18n";
   import { tip } from "./tipstate.svelte";
   import {
     PRIORITIES,
@@ -65,6 +67,9 @@
   function finish(id: number, msg: string, bad: boolean) {
     if (box.say(id, msg, bad)) closeTimer = setTimeout(closeMenu, bad ? 2600 : 1600);
   }
+  $effect(() => admin.load());
+  /** Run as administrator, "needs an administrator" would not be true: what is refused now belongs to Windows. */
+  const said = (key: Key) => tr(key === "ctrlDenied" && admin.rights === "admin" ? "ctrlProtected" : key);
   async function act(cmd: "set_proc_priority" | "set_proc_affinity", args: Record<string, unknown>) {
     if (!menu) return;
     const { id, name, pids } = menu;
@@ -72,7 +77,7 @@
       (): ControlResult => ({ done: 0, denied: 0, failed: pids.length, own: 0, system: 0 }),
     );
     const { key, bad } = resultKey(r);
-    finish(id, tr(key), bad);
+    finish(id, said(key), bad);
   }
   const setPriority = (id: string) => act("set_proc_priority", { priority: id });
   // A selection of every core is sent as "all cores" (empty): the backend resets to the full mask.
@@ -158,7 +163,7 @@
       </button>
       {@const blocked = blockedKey(menu.info)}
       {#if blocked}
-        <p class="msg bad">{tr(blocked)}</p>
+        <p class="msg bad">{said(blocked)}</p>
       {:else}
         {#each PRIORITIES as [id, key] (id)}
           <button role="menuitemradio" aria-checked={menu.info?.priority === id} class="pick" onclick={() => setPriority(id)}>
@@ -176,7 +181,7 @@
       {#if !menu.info}
         <p class="msg">{tr("ctrlReading")}</p>
       {:else if blocked}
-        <p class="msg bad">{tr(blocked)}</p>
+        <p class="msg bad">{said(blocked)}</p>
       {:else}
         <div class="cores" role="group">
           {#each menu.info.cores as c (c.index)}

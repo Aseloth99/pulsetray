@@ -95,7 +95,7 @@ test("a notification is titled with what happened, not with the app's name", () 
 test("no exclamation marks, and an ellipsis only where something is in progress or a list goes on", () => {
   // ... or a button opens Windows' window for choosing something (the Files tab)
   const asks = ["fuPickFile", "fuPickFolder"];
-  const progress = ["waiting", "checking", "updateDownloading", "updateInstalling", "batHistLoading", "lhmInstalling", "lhmRemoving", "lhmWaiting", "pingHint", "dataReading", "dataAppsLoading", "dg_measuring", "ctrlReading", "appsReading", "fuLooking"];
+  const progress = ["waiting", "checking", "updateDownloading", "updateInstalling", "batHistLoading", "lhmInstalling", "lhmRemoving", "lhmWaiting", "pingHint", "dataReading", "dataAppsLoading", "dg_measuring", "ctrlReading", "appsReading", "fuLooking", "adminBusy"];
   for (const [lang, d] of [["en", en], ["tr", tr]]) {
     for (const [k, v] of Object.entries(d)) {
       assert.ok(!v.includes("!"), `${lang}.${k}: ${v}`);

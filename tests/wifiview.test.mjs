@@ -125,7 +125,7 @@ test("the tile draws the states from wifiLook and only opens Windows' settings p
   assert.match(tile, /<button class="small-btn" data-nocopy /);
   // the backend: a fixed settings address, registered as a command; the popup's show asks the registry again
   const rs = read("src-tauri/src/lib.rs");
-  assert.match(rs, /fn open_location_settings\(\) -> bool \{[\s\S]*?w!\("ms-settings:privacy-location"\)/);
+  assert.match(rs, /fn open_location_settings\(\) -> bool \{[\s\S]*?admin::open_address\("ms-settings:privacy-location"\)/);
   assert.match(rs, /\n\s+open_location_settings,\n/);
   assert.match(rs.match(/\nfn open_popup\([\s\S]*?\n\}\n/)?.[0] ?? "", /wifiaccess::recheck\(\);/);
   // Settings asks whether there is an adapter with the tile off: only the adapter list, never the connection

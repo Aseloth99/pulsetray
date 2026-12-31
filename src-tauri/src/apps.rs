@@ -51,9 +51,8 @@ pub fn reveal(pids: &[u32]) -> bool {
     let Some(path) = pids.iter().find_map(|&p| exe_path(p)) else { return false };
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         // explorer wants exactly `/select,"C:\path"`; the normal argument quoting would wrap the whole thing.
-        std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn().is_ok()
+        crate::admin::explorer(&format!("/select,\"{path}\""))
     }
     #[cfg(not(windows))]
     {

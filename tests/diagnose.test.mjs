@@ -116,6 +116,6 @@ test("the copied report has everything on the page", () => {
 
 test("the Windows pages it offers are ones the backend opens", () => {
   const rust = read("src-tauri/src/lib.rs");
-  for (const x of ALL) if (pageOf(x)) assert.match(rust, new RegExp(`"${pageOf(x)}" => w!\\("ms-settings:`));
+  for (const x of ALL) if (pageOf(x)) assert.match(rust, new RegExp(`"${pageOf(x)}" => "ms-settings:`));
   assert.equal(pageOf(ALL[3]), undefined);
 });

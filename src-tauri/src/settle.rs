@@ -1,5 +1,6 @@
 //! The exe's name: an old GitHub download becomes `PulseTray.exe` once.
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use app_kit::updater;
 
@@ -50,13 +51,14 @@ pub fn settle_at_start(identifier: &str) -> Option<PathBuf> {
     (now != exe).then_some(now)
 }
 
-/// The same start again from the new name: this process's arguments (an older `--wait-pid` pair dropped) and
-/// `--wait-pid <pid>`, so the single-instance guard does not hand the new start back to us.
+/// The same start again (from the new name, or as administrator): this process's arguments and `--wait-pid <pid>`, so the
+/// single-instance guard does not hand the new start back to us. An older `--wait-pid` pair is dropped, and an update that
+/// was told about once (`--updated`) is not told again.
 pub fn restart_args(args: &[String], pid: u32) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len() + 2);
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        if a == "--wait-pid" {
+        if a == "--wait-pid" || a == "--updated" {
             it.next();
             continue;
         }
@@ -66,16 +68,57 @@ pub fn restart_args(args: &[String], pid: u32) -> Vec<String> {
     out
 }
 
+/// The web views of the PulseTray that started this one (`--wait-pid`) end a moment after it. They hold the folder ours
+/// need, and an administrator's do not come up next to an ordinary user's.
+pub fn wait_for_its_web_views() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pid) = updater::arg_value(&args, "--wait-pid").and_then(|p| p.parse().ok()) {
+        wait_until_gone(pid, Duration::from_secs(8), || crate::procs::list_now().unwrap_or_default());
+    }
+}
+
+/// Whether they were gone in time. `root` itself may still be there: `wait_for_previous_instance` gave it its time.
+fn wait_until_gone(root: u32, limit: Duration, list: impl Fn() -> Vec<(u32, u32, i64, String)>) -> bool {
+    let begun = Instant::now();
+    loop {
+        if crate::procs::web_views(&list(), root).is_empty() {
+            return true;
+        }
+        if begun.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_start_waits_for_the_old_ones_web_views() {
+        use std::cell::Cell;
+        let rounds = &Cell::new(0);
+        // ours to wait for: 11 and what it started. Not another program's (31), nor a browser opened from the panel (12).
+        let list = |left: u32| {
+            move || {
+                let all = [(11, 10, 5, "msedgewebview2.exe"), (12, 10, 6, "chrome.exe"), (21, 11, 6, "msedgewebview2.exe"), (31, 30, 1, "msedgewebview2.exe")];
+                rounds.set(rounds.get() + 1);
+                let gone = rounds.get() > left;
+                all.iter().filter(|p| !gone || p.0 == 12 || p.0 == 31).map(|p| (p.0, p.1, p.2, p.3.to_string())).collect::<Vec<_>>()
+            }
+        };
+        assert!(wait_until_gone(10, Duration::from_secs(5), list(2)));
+        assert_eq!(rounds.get(), 3);
+        assert!(!wait_until_gone(10, Duration::ZERO, list(9)));
+    }
 
     #[test]
     fn a_restart_from_the_new_name_keeps_the_arguments() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(restart_args(&s(&["--minimized"]), 42), s(&["--minimized", "--wait-pid", "42"]));
         assert_eq!(restart_args(&s(&[]), 7), s(&["--wait-pid", "7"]));
-        assert_eq!(restart_args(&s(&["--wait-pid", "1", "--minimized"]), 9), s(&["--minimized", "--wait-pid", "9"]));
+        assert_eq!(restart_args(&s(&["--wait-pid", "1", "--updated", "1.4.0", "--minimized"]), 9), s(&["--minimized", "--wait-pid", "9"]));
     }
 
     #[test]
