@@ -572,8 +572,13 @@ export const dict = {
     hudLater: "move down",
     fpsHint:
       "FPS: frames per second of the app in front (a game, a video) and the time per frame. Counted from Windows' own frame events, without touching the game. Browsers draw in a separate process, so they show none. \"1%\" is the average of the slowest 1% of frames over the last 20 s: how bad the stutters are. Without a game the row steps aside.",
-    fpsDenied:
-      "Windows refused the measurement: FPS needs this account in the \"Performance Log Users\" group, or PulseTray run as administrator.",
+    fpsDenied: "Windows refused the measurement.",
+    fpsAsk: "Give your account the permission once, and FPS is always measured from your next sign-in on.",
+    fpsAllow: "Give Permission for Good",
+    fpsAllowTip: "Windows asks once for your consent (or an administrator's password) and adds this account to its \"Performance Log Users\" group: its programs may then record Windows' measurements. It does not make you an administrator.",
+    fpsAllowed: "Permission Given",
+    fpsAllowFailed: "The permission could not be given.",
+    fpsSoon: "Permission given. FPS is measured after you sign out and in again, or restart the computer.",
     fpsFailed: "The FPS measurement could not be started.",
     adminRestart: "Restart as Administrator",
     adminBusy: "Waiting for Windows…",
@@ -1346,8 +1351,13 @@ export const dict = {
     hudLater: "aşağı taşı",
     fpsHint:
       "FPS: öndeki uygulamanın (oyun, video) saniyedeki kare sayısı ve kare süresi. Oyuna dokunmadan, Windows'un kendi kare olaylarından sayılır. Tarayıcılar kareleri ayrı bir işlemde çizdiği için onlarda görünmez. \"%1\", son 20 sn'deki en yavaş %1 karenin ortalamasıdır: takılmaların ne kadar kötü olduğunu gösterir. Oyun açık değilken satır gizlenir.",
-    fpsDenied:
-      "Windows ölçüme izin vermedi: FPS için bu hesabın \"Performance Log Users\" grubunda olması ya da PulseTray'in yönetici olarak açılması gerekir.",
+    fpsDenied: "Windows ölçüme izin vermedi.",
+    fpsAsk: "Hesabınıza bir kez izin verirseniz FPS bir sonraki oturum açışınızdan itibaren hep ölçülür.",
+    fpsAllow: "Kalıcı İzin Ver",
+    fpsAllowTip: "Windows bir kez onayınızı (ya da bir yöneticinin parolasını) sorar ve bu hesabı kendi \"Performance Log Users\" grubuna ekler: hesabın programları Windows'un ölçümlerini kaydedebilir. Bu sizi yönetici yapmaz.",
+    fpsAllowed: "İzin Verildi",
+    fpsAllowFailed: "İzin verilemedi.",
+    fpsSoon: "İzin verildi. Oturumu kapatıp açınca ya da bilgisayarı yeniden başlatınca FPS ölçülmeye başlar.",
     fpsFailed: "FPS ölçümü başlatılamadı.",
     adminRestart: "Yönetici Olarak Yeniden Çalıştır",
     adminBusy: "Windows'un onayı bekleniyor…",

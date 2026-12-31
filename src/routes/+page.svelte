@@ -7,7 +7,7 @@
   import { getVersion } from "@tauri-apps/api/app";
   import "../app.css";
   import "../glass.css";
-  import AdminRestart from "#lib/AdminRestart.svelte";
+  import FpsAccess from "#lib/FpsAccess.svelte";
   import Icon from "#lib/Icon.svelte";
   import Tooltip from "#lib/Tooltip.svelte";
   import { tip } from "#lib/tipstate.svelte.ts";
@@ -1919,8 +1919,7 @@
                     {#if settings.hud.items.includes("fps")}
                       <p class="sub hint">{tr("fpsHint")}</p>
                       {#if settings.hud.hideFullscreen}<p class="sub hint">{tr("fpsHideFsHint")}</p>{/if}
-                      {#if m?.fps?.error}<p class="sub warnline">{tr(m.fps.error === "denied" ? "fpsDenied" : "fpsFailed")}</p>{/if}
-                      {#if m?.fps?.error === "denied"}<AdminRestart />{/if}
+                      {#if m?.fps?.error === "denied"}<FpsAccess />{:else if m?.fps?.error}<p class="sub warnline">{tr("fpsFailed")}</p>{/if}
                     {/if}
                   {/snippet}
                 </SettingRow>

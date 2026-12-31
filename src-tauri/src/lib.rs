@@ -20,6 +20,7 @@ mod dnsnames;
 mod extsensors;
 mod fileusers;
 mod fps;
+mod fpsaccess;
 mod fullscreen;
 mod gpusensors;
 mod hardware;
@@ -383,9 +384,24 @@ async fn restart_as_admin(window: WebviewWindow) -> Result<(), String> {
     // (a start at sign-in stays in the tray; this one was asked for)
     let args: Vec<String> = std::env::args().skip(1).filter(|a| a != "--minimized").collect();
     let args = settle::restart_args(&args, std::process::id());
-    tauri::async_runtime::spawn_blocking(move || admin::start_again(&args, owner, &hold)).await.map_err(|e| e.to_string())??;
+    tauri::async_runtime::spawn_blocking(move || admin::elevated(&args, owner, &hold, None)).await.map_err(|e| e.to_string())??;
     app.exit(0);
     Ok(())
+}
+
+/// Whether this account may count frames: "has", "soon" (from the next sign-in on) or "ask".
+#[tauri::command]
+async fn fps_access() -> fpsaccess::Access {
+    fpsaccess::state()
+}
+
+/// "Give Permission for Good": Windows asks once, then the account may count frames for good. "declined" and any other error leave
+/// everything as it was.
+#[tauri::command]
+async fn allow_fps(window: WebviewWindow) -> Result<fpsaccess::Access, String> {
+    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let hold = hold_popup_for_prompt(window.app_handle());
+    tauri::async_runtime::spawn_blocking(move || fpsaccess::allow(owner, &hold).map(|()| fpsaccess::state())).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2323,6 +2339,11 @@ pub fn run() {
     if let Some(code) = cli::from_env() {
         std::process::exit(code);
     }
+    // The step with administrator rights behind "Give Permission for Good" (`--allow-fps`, fpsaccess.rs): adds the account to a group
+    // of Windows and ends.
+    if let Some(code) = fpsaccess::from_env() {
+        std::process::exit(code);
+    }
     // Unattended install: an exe named "...Katılımsız..." installs itself for this user and starts the installed copy; `--kaldir`
     // removes the installed copy. Before everything else: the update probation and the single instance must not
     // count or catch these short-lived processes.
@@ -2426,6 +2447,8 @@ pub fn run() {
             set_proc_affinity,
             admin_rights,
             restart_as_admin,
+            fps_access,
+            allow_fps,
             set_tray_icon,
             set_hud,
             get_hud,

@@ -13,19 +13,19 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, HLOCAL, HWND, LocalFree};
+use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, HLOCAL, HWND, LocalFree, WAIT_OBJECT_0};
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetTokenInformation, PSECURITY_DESCRIPTOR, SetKernelObjectSecurity, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevation,
-    TokenElevationType, TokenElevationTypeLimited,
+    TOKEN_USER, TokenElevationType, TokenElevationTypeLimited, TokenUser,
 };
 use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch, IServiceProvider};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenMutexW, OpenProcessToken, SYNCHRONIZATION_ACCESS_RIGHTS};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetExitCodeProcess, OpenMutexW, OpenProcessToken, SYNCHRONIZATION_ACCESS_RIGHTS, WaitForSingleObject};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{
-    IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP,
+    IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP,
     SWFO_NEEDDISPATCH, ShellExecuteExW, ShellExecuteW, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{ChangeWindowMessageFilterEx, FindWindowW, MSGFLT_ALLOW, SW_SHOWNORMAL, WM_COPYDATA};
@@ -127,6 +127,20 @@ fn token<T: Copy + Default>(class: windows::Win32::Security::TOKEN_INFORMATION_C
     Some(value)
 }
 
+/// The account we run as, as text (`S-1-5-21-…`).
+pub fn user_sid() -> Option<String> {
+    let (mut token, mut len) = (HANDLE::default(), 0u32);
+    let mut room = [0u64; 32]; // the struct and the SID behind it (at most 16 + 68 bytes), aligned
+    // SAFETY: a handle we open and close here; the SID lies inside `room`.
+    unsafe {
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let got = GetTokenInformation(token, TokenUser, Some(room.as_mut_ptr().cast()), size_of_val(&room) as u32, &mut len);
+        let _ = CloseHandle(token);
+        got.ok()?;
+        crate::fpsaccess::text_of((*room.as_ptr().cast::<TOKEN_USER>()).User.Sid)
+    }
+}
+
 /// One argument as Windows' command line wants it.
 fn quoted(arg: &str) -> String {
     if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
@@ -149,14 +163,15 @@ fn line(args: &[String]) -> String {
     args.iter().map(|a| quoted(a)).collect::<Vec<_>>().join(" ")
 }
 
-/// Windows asks, and on "Yes" the new one is started; this one has to end then. `around_prompt`: before and after the question.
-/// "declined" when the answer was no.
-pub fn start_again(args: &[String], owner: isize, around_prompt: &dyn Fn(bool)) -> Result<(), String> {
+/// Windows asks, and on "Yes" a PulseTray with these arguments is started as administrator. `around_prompt`: before and after
+/// the question. "declined" when the answer was no. With `wait` it is waited for that long, and its exit code comes back
+/// (`None`: it still runs).
+pub fn elevated(args: &[String], owner: isize, around_prompt: &dyn Fn(bool), wait: Option<Duration>) -> Result<Option<u32>, String> {
     let exe: Vec<u16> = std::env::current_exe().map_err(|e| e.to_string())?.as_os_str().encode_wide().chain([0]).collect();
     let params = HSTRING::from(line(args));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC,
+        fMask: SEE_MASK_NOASYNC | if wait.is_some() { SEE_MASK_NOCLOSEPROCESS } else { 0 },
         hwnd: HWND(owner as *mut _),
         lpVerb: w!("runas"),
         lpFile: PCWSTR(exe.as_ptr()),
@@ -169,9 +184,17 @@ pub fn start_again(args: &[String], owner: isize, around_prompt: &dyn Fn(bool)) 
     let (started, last) = unsafe { (ShellExecuteExW(&mut info), GetLastError()) };
     around_prompt(false);
     match started {
-        Ok(()) => Ok(()),
-        Err(_) if last == ERROR_CANCELLED => Err("declined".into()),
-        Err(e) => Err(e.to_string()),
+        Ok(()) => {}
+        Err(_) if last == ERROR_CANCELLED => return Err("declined".into()),
+        Err(e) => return Err(e.to_string()),
+    }
+    let Some(limit) = wait.filter(|_| !info.hProcess.is_invalid()) else { return Ok(None) };
+    let mut code = 0u32;
+    // SAFETY: the handle is ours (SEE_MASK_NOCLOSEPROCESS) and closed here.
+    unsafe {
+        let ended = WaitForSingleObject(info.hProcess, limit.as_millis() as u32) == WAIT_OBJECT_0 && GetExitCodeProcess(info.hProcess, &mut code).is_ok();
+        let _ = CloseHandle(info.hProcess);
+        Ok(ended.then_some(code))
     }
 }
 
