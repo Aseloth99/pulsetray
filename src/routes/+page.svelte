@@ -1117,11 +1117,6 @@
     settings.theme = theme === "dark" ? "light" : "dark";
     settings.save();
   }
-  const styleTo = $derived(tr(settings.style === "glass" ? "styleToNeumorphic" : "styleToGlass"));
-  function toggleStyle() {
-    settings.style = settings.style === "glass" ? "neumorphic" : "glass";
-    settings.save();
-  }
   const themeKey: Record<ThemeMode, Key> = { system: "themeSystem", dark: "themeDark", light: "themeLight" };
   /** System, Dark, Light: the same order in every app of the family (prefs.ts). */
   const themes: [ThemeMode, Key][] = THEME_MODES.map((id) => [id, themeKey[id]]);
@@ -1242,12 +1237,9 @@
       <button class="icon-btn" use:tip={tr("diagnoseTip")} aria-label={tr("diagnose")} onclick={() => (view = "diagnose")}>
         <Icon name="diagnose" />
       </button>
-      <!-- Quick switches for the look, in Advanced only (Classic keeps its header short; both are in Settings, Appearance).
-           Theme flips what is on screen now, the "System" choice stays in Settings. -->
+      <!-- A quick switch for the theme, in Advanced only (Classic keeps its header short). It flips what is on screen
+           now; the "System" choice and the style are in Settings, Appearance. -->
       {#if adv}
-        <button class="icon-btn look" use:tip={styleTo} aria-label={styleTo} onclick={toggleStyle}>
-          <Icon name="layers" />
-        </button>
         <button
           class="icon-btn look"
           use:tip={theme === "dark" ? tr("themeToLight") : tr("themeToDark")}

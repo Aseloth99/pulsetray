@@ -12,6 +12,7 @@ use tauri::{AppHandle, Manager, Runtime, WebviewWindow, Wry};
 
 pub mod clear;
 pub mod start;
+pub mod taskbar;
 pub mod toast;
 pub mod tray;
 pub mod update;

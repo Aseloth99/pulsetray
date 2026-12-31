@@ -166,7 +166,6 @@ npm run tauri dev
 | Başlık: **Gelişmiş** anahtarı | Klasik ya da Gelişmiş görünüm |
 | Başlık: sığdırma simgesi (**İçeriğe Göre Sığdır**) ya da bir kenara çift tıklama | paneli kutucukların istediği boyuta getirir (panel o boyutta değilken görünür) |
 | Başlık: iğne simgesi (**Üstte Tut**) | paneli açık tutar; sürüklenir ve yeniden boyutlanır |
-| Başlık (Gelişmiş görünüm): katman simgesi | Neumorfik ile Cam tasarımı arasında hızlı geçiş |
 | Başlık (Gelişmiş görünüm): güneş / ay simgesi | hızlı açık / koyu geçişi (Sistem seçimi Ayarlar'da kalır) |
 | Başlık: dişli simgesi | Ayarlar |
 | Başlık: saat simgesi ya da **Ctrl+H** | Geçmiş |
@@ -261,7 +260,7 @@ pulsetray/
 ├── tests/                          node --test: ayar kuralları, metinler, tepsi menüsü
 ├── crates/
 │   ├── app-kit/                    kendini güncelleme, katılımsız kurulum, komut satırının JSON Lines çıktısı, duyurular
-│   └── app-shell/                  bunun Tauri tarafı: güncelleme akışı, sürecin başı ve sonu
+│   └── app-shell/                  bunun Tauri tarafı: güncelleme akışı, sürecin başı ve sonu, görev çubuğunu beklemeyen tepsi simgesi
 └── src-tauri/                      Rust arka ucu ve Tauri yapılandırması
     ├── Cargo.toml  Cargo.lock  tauri.conf.json  capabilities/default.json  icons/
     └── src/
@@ -285,6 +284,7 @@ pulsetray/
 | `alerts.rs`, `toast.rs` | uyarı kuralları ve Windows bildirimleri |
 | `apps.rs`, `trayicon.rs`, `batteryreport.rs`, `usage.rs`, `autostart.rs` | uygulama simgeleri ve eylemleri, canlı tepsi simgesi, `powercfg`'den pil geçmişi, günlük ağ toplamları, açılışta başlatma |
 | `shell.rs` | güncellemenin ne zaman kurulabileceği ve arayüzün bundan ne duyduğu (denetim, indirme, SHA-256 doğrulaması, kurulum ve geri alma `crates/app-kit` içinde) |
+| `quick.rs`, `opening.rs` | panel meşgul bilgisayarda da hemen açılır: kendi süreçlerinin önceliği ve açılış uzun sürerse kayda bir satır |
 | `settle.rs` | eski bir indirmenin sürüm numaralı dosya adını `PulseTray.exe` yapar |
 | `cli.rs` | komut satırı (`--cli`): aynı ölçüm koduyla `snapshot`, `watch`, `processes` (JSON Lines çıktı, seçenekler, yardım ve Ctrl+C: `crates/app-kit` içindeki `cli_io.rs`) |
 

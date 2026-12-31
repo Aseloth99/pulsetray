@@ -29,7 +29,9 @@ mod levelzero;
 mod lhmsetup;
 mod longhist;
 mod metrics;
+mod opening;
 mod pdh;
+mod quick;
 mod ping;
 mod pingstate;
 #[cfg(test)]
@@ -48,6 +50,7 @@ mod wifiaccess;
 
 // What it shares with the other apps is in crates/app-kit, and what needs Tauri in crates/app-shell.
 use app_kit::{remote_notice, tektik, updatestate, updater};
+use app_shell::taskbar::{self, Mouse, Place};
 use app_shell::{start, update};
 use hardware::Hardware;
 use history::{History, HistoryDto, TopAppsDto};
@@ -60,7 +63,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Rect, State, WebviewWindow,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow,
     WindowEvent,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -74,10 +77,10 @@ const DEFAULT_H: u32 = 744;
 /// Ignore a tray click that arrives right after a blur-hide, otherwise
 /// clicking the tray icon while the popup is open would hide and instantly re-show it.
 const REOPEN_GUARD_MS: u64 = 250;
-/// A popup that was opened less than this ago does not close because the focus went elsewhere: the taskbar the icon was
+/// A popup that can be seen for less than this does not close because the focus went elsewhere: the taskbar the icon was
 /// clicked on (Windows' own or another program's) or whatever stood in front may take it back once more. That was over
 /// before the popup was revealed, so it looked as if it had never opened (see `opening`).
-const OPENING_MS: u64 = 450;
+const OPENING_MS: u64 = 250;
 /// A freshly shown popup stays invisible (cloaked) while its page re-measures the tiles, so it never visibly changes
 /// size right after it appears. If the page doesn't report back in this time it is revealed anyway.
 const SETTLE_MAX: Duration = Duration::from_millis(250);
@@ -118,8 +121,12 @@ struct AppState {
     last_blur_hide: AtomicU64,
     /// When the popup was opened last (ms since epoch); 0 = not yet.
     opened_at: AtomicU64,
+    /// Since when it can be seen (it is shown cloaked first, see `revealing`).
+    seen_at: AtomicU64,
     /// A mouse button was still down then (the click that opened it).
     opened_pressed: AtomicBool,
+    /// The opening under way, step by step (see `opening.rs`); taken when the popup can be seen.
+    opening: Mutex<Option<opening::Opening>>,
     /// The popup was shown cloaked while its page re-measures the layout: this show's token (ms) until `popup_settled`
     /// (or `SETTLE_MAX`) reveals it; 0 = nothing pending.
     revealing: AtomicU64,
@@ -1143,23 +1150,24 @@ fn set_pinned(window: WebviewWindow, state: AppStateRef<'_>, pinned: bool) {
     }
 }
 
-/// Centre of a tray-icon rectangle in physical pixels; `None` when Windows reported an empty one
-/// (it can for an icon that sits in the hidden-icons flyout).
-fn rect_center(r: &Rect) -> Option<(f64, f64)> {
-    let p = r.position.to_physical::<f64>(1.0);
-    let s = r.size.to_physical::<f64>(1.0);
-    (s.width >= 1.0 && s.height >= 1.0).then(|| (p.x + s.width / 2.0, p.y + s.height / 2.0))
+/// Where the popup belongs after a click on the icon: over the icon. The taskbar tells the icon's place; there is none for
+/// one in the hidden-icons flyout, it is somewhere else when another program draws the taskbar (its button was clicked,
+/// not Windows'), and it may be an old one (nobody waits for the taskbar here). Then the pointer says where. A key
+/// (`by_key`) says nothing about the pointer.
+fn click_anchor(icon: Option<Place>, pointer: Option<(f64, f64)>, by_key: bool) -> Option<(f64, f64)> {
+    let (Some(p), Some(at)) = (icon, pointer) else { return pointer.or(icon.map(middle)) };
+    let (x, y) = middle(p);
+    let near = (at.0 - x).abs() <= (p[2] - p[0]) as f64 && (at.1 - y).abs() <= (p[3] - p[1]) as f64;
+    Some(if near || by_key { (x, y) } else { at })
 }
 
-/// Where the popup belongs after a click on the icon: over the icon. Windows tells the rectangle of its own taskbar's
-/// icon; it is empty for one in the hidden-icons flyout, and somewhere else when another program draws the taskbar (its
-/// button was clicked, not Windows'). Then the pointer says where. A key (`by_key`) says nothing about the pointer.
-fn click_anchor(icon: &Rect, pointer: (f64, f64), by_key: bool) -> (f64, f64) {
-    let Some((x, y)) = rect_center(icon) else { return pointer };
-    let s = icon.size.to_physical::<f64>(1.0);
-    let near = (pointer.0 - x).abs() <= s.width && (pointer.1 - y).abs() <= s.height;
-    if near || by_key { (x, y) } else { pointer }
+fn middle(p: Place) -> (f64, f64) {
+    ((p[0] + p[2]) as f64 / 2.0, (p[1] + p[3]) as f64 / 2.0)
 }
+
+/// The icon's place for whoever has no click to go by (a shortcut, the menu). A taskbar that does not answer at once is
+/// not waited for: the last known place does.
+const PLACE_PATIENCE: Duration = Duration::from_millis(120);
 
 /// Enter or Space is down: the icon was chosen with the keyboard.
 fn key_pressed() -> bool {
@@ -1188,11 +1196,7 @@ fn primary_corner(app: &AppHandle) -> Option<(f64, f64)> {
 /// monitor's bottom-right corner and finally the cursor are tried in that order.
 fn position_popup(window: &WebviewWindow, state: &AppState, anchor: Option<(f64, f64)>, keep_size: bool) {
     let app = window.app_handle();
-    let from_tray = || {
-        app.tray_by_id("main")
-            .and_then(|t| t.rect().ok().flatten())
-            .and_then(|r| rect_center(&r))
-    };
+    let from_tray = || taskbar::place(PLACE_PATIENCE).map(middle);
     let remembered = *state.anchor.lock().unwrap();
     let cursor = || window.cursor_position().ok().map(|p| (p.x, p.y));
     let Some(anchor) = anchor
@@ -1376,7 +1380,8 @@ fn trim_working_sets() {
         use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
         use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA};
         let Some(list) = procs::list_now() else { return };
-        for pid in procs::descendants(&list, std::process::id()) {
+        let me = std::process::id();
+        for pid in procs::web_views(&list, me).into_iter().chain([me]) {
             if let Ok(h) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION, false, pid) {
                 let _ = EmptyWorkingSet(h);
                 let _ = CloseHandle(h);
@@ -1438,9 +1443,17 @@ fn trim_menu(app: &AppHandle, trim: bool) {
 }
 
 fn show_popup(app: &AppHandle, anchor: Option<(f64, f64)>) {
+    open_popup(app, anchor, Instant::now());
+}
+
+/// `clicked`: when the user asked for it.
+fn open_popup(app: &AppHandle, anchor: Option<(f64, f64)>, clicked: Instant) {
     let Some(w) = app.get_webview_window("main") else { return };
     let state = app.state::<Arc<AppState>>();
+    let mut steps = opening::Opening::new(clicked);
     trim_webview(app, false);
+    quick::web_views();
+    steps.step("awake");
     // Hidden while the update screen hugged its content: every visit starts on the main view, so the size of the
     // user's own comes back before the window is placed and shown (the page's `leave_update_view` then finds nothing).
     let saved = state.update_view_saved.lock().unwrap().take();
@@ -1456,6 +1469,7 @@ fn show_popup(app: &AppHandle, anchor: Option<(f64, f64)>) {
         }
         None => position_popup(&w, &state, anchor, size_is_fixed(&state)),
     }
+    steps.step("placed");
     // The page re-measures its tiles on every visit and the window follows (height, sometimes the column count): that
     // used to be visible as a quick resize right after the popup appeared. So the window is shown cloaked (invisible
     // but rendering) and revealed once the page reports `popup_settled`, or after `SETTLE_MAX`. A popup the user
@@ -1471,18 +1485,26 @@ fn show_popup(app: &AppHandle, anchor: Option<(f64, f64)>) {
     }
     state.opened_pressed.store(button_pressed(), Ordering::SeqCst);
     state.opened_at.store(now_ms(), Ordering::SeqCst);
+    state.seen_at.store(now_ms(), Ordering::SeqCst);
     let _ = w.show();
+    steps.step("shown");
     let _ = w.set_focus();
+    steps.step("focused");
     // The location switch may have changed while the popup was closed (its Wi-Fi tile offers Windows' settings for it):
     // the next Wi-Fi read asks the registry anew.
     wifiaccess::recheck();
     // The UI starts every visit on the main view and re-measures its layout.
     let _ = app.emit("popup-shown", ());
+    steps.step("told");
+    *state.opening.lock().unwrap() = Some(steps);
+    if !settle {
+        note_opening(app, "visible");
+    }
     if settle {
         let app = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(SETTLE_MAX);
-            finish_reveal(&app, token);
+            finish_reveal(&app, token, "waited");
         });
     }
 }
@@ -1508,13 +1530,18 @@ fn set_cloak(w: &WebviewWindow, cloak: bool) {
 }
 
 /// Ends the pending reveal of the show that has `token` (a later show has its own token and is left alone).
-fn finish_reveal(app: &AppHandle, token: u64) {
+fn finish_reveal(app: &AppHandle, token: u64, how: &'static str) {
     let state = app.state::<Arc<AppState>>();
+    // (before `revealing` says that it is over: whoever asks in between must not take it for an old one)
+    if state.revealing.load(Ordering::SeqCst) == token {
+        state.seen_at.store(now_ms(), Ordering::SeqCst);
+    }
     if state.revealing.compare_exchange(token, 0, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         return;
     }
     if let Some(w) = app.get_webview_window("main") {
         set_cloak(&w, false);
+        note_opening(app, how);
         if w.is_visible().unwrap_or(false) {
             let _ = w.set_focus();
         }
@@ -1526,7 +1553,21 @@ fn finish_reveal(app: &AppHandle, token: u64) {
 fn popup_settled(app: AppHandle, state: AppStateRef<'_>) {
     let token = state.revealing.load(Ordering::SeqCst);
     if token != 0 {
-        finish_reveal(&app, token);
+        finish_reveal(&app, token, "measured");
+    }
+}
+
+/// The popup can be seen now (`how`: its page had measured, or the wait was over): was it late?
+fn note_opening(app: &AppHandle, how: &'static str) {
+    let Some(mut steps) = app.state::<Arc<AppState>>().opening.lock().unwrap().take() else { return };
+    steps.step(how);
+    if let Some(line) = steps.late() {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            if let Ok(dir) = app.path().app_data_dir() {
+                app_kit::log::tagged(&dir, "popup", &line);
+            }
+        });
     }
 }
 
@@ -1539,12 +1580,12 @@ enum Toggle {
     Nothing,
 }
 
-/// `opened` / `blurred`: how long ago (ms) the popup was opened / closed by losing the focus. `double`: Windows' double-click
-/// time. The second click of a double click (or of an impatient hand) belongs to the first one: it used to close the popup
-/// that had just been opened and was not even revealed yet.
-fn toggle_for(visible: bool, opened: u64, blurred: u64, double: u64) -> Toggle {
+/// `seen` / `blurred`: for how long (ms) the popup can be seen / how long ago it closed by losing the focus. `double`:
+/// Windows' double-click time. The second click of a double click (or of an impatient hand) belongs to the first one: it
+/// used to close the popup that had just been opened and was not even revealed yet.
+fn toggle_for(visible: bool, seen: u64, blurred: u64, double: u64) -> Toggle {
     match visible {
-        true if opened < double => Toggle::Nothing,
+        true if seen < double => Toggle::Nothing,
         true => Toggle::Close,
         false if blurred < REOPEN_GUARD_MS => Toggle::Nothing,
         false => Toggle::Open,
@@ -1558,17 +1599,48 @@ fn double_click_ms() -> u64 {
     500
 }
 
-fn toggle_popup(app: &AppHandle, anchor: Option<(f64, f64)>) {
+/// For how long (ms) the popup can be seen; 0 while it is being opened, however long that takes on a busy PC.
+fn seen_for(state: &AppState) -> u64 {
+    match state.revealing.load(Ordering::SeqCst) {
+        0 => now_ms().saturating_sub(state.seen_at.load(Ordering::SeqCst)),
+        _ => 0,
+    }
+}
+
+fn toggle_popup(app: &AppHandle, anchor: Option<(f64, f64)>, clicked: Instant) {
     let Some(w) = app.get_webview_window("main") else { return };
     let state = app.state::<Arc<AppState>>();
-    let ago = |t: &AtomicU64| now_ms().saturating_sub(t.load(Ordering::SeqCst));
-    match toggle_for(w.is_visible().unwrap_or(false), ago(&state.opened_at), ago(&state.last_blur_hide), double_click_ms()) {
+    let blurred = now_ms().saturating_sub(state.last_blur_hide.load(Ordering::SeqCst));
+    match toggle_for(w.is_visible().unwrap_or(false), seen_for(&state), blurred, double_click_ms()) {
         Toggle::Nothing => {}
         Toggle::Close => {
             let _ = w.hide();
         }
         Toggle::Open => {
-            show_popup(app, anchor);
+            open_popup(app, anchor, clicked);
+        }
+    }
+}
+
+/// The icon was clicked, or the pointer is on it (`taskbar`).
+fn icon_event(app: &AppHandle, e: taskbar::Event) {
+    match e.mouse {
+        Mouse::Left => {
+            let by_key = key_pressed();
+            let icon = if by_key || e.at.is_none() { taskbar::place(PLACE_PATIENCE) } else { taskbar::last_place() };
+            toggle_popup(app, click_anchor(icon, e.at, by_key), e.when);
+        }
+        Mouse::Right => {
+            if let Some(at) = e.at.or(taskbar::last_place().map(middle)) {
+                show_menu(app, at);
+            }
+        }
+        // The pointer came onto the icon: a click may follow, wake the web views for it.
+        Mouse::Over => {
+            warm_up(app);
+            if !app.state::<Arc<AppState>>().tray_hover.load(Ordering::SeqCst) {
+                hover_tray(app, true);
+            }
         }
     }
 }
@@ -1577,7 +1649,7 @@ fn toggle_popup(app: &AppHandle, anchor: Option<(f64, f64)>) {
 /// focus once more when things have settled (it closes when it loses the focus, so it has to have it).
 fn opening(app: &AppHandle, state: &AppState) -> bool {
     let token = state.opened_at.load(Ordering::SeqCst);
-    let since = now_ms().saturating_sub(token);
+    let since = seen_for(state);
     if since >= OPENING_MS || (button_pressed() && !state.opened_pressed.load(Ordering::SeqCst)) {
         return false;
     }
@@ -1606,7 +1678,7 @@ fn note_blur(app: &AppHandle, since: u64) {
         std::thread::sleep(Duration::from_millis(15));
         let who = front_program().unwrap_or_else(|| "?".into());
         if let Ok(dir) = app.path().app_data_dir() {
-            app_kit::log::tagged(&dir, "popup", &format!("the focus went to {who} {since} ms after opening; the popup stays"));
+            app_kit::log::tagged(&dir, "popup", &format!("the focus went to {who} after {since} ms on screen; the popup stays"));
         }
     });
 }
@@ -1691,6 +1763,7 @@ fn show_menu(app: &AppHandle, cursor: (f64, f64)) {
     let Some(w) = app.get_webview_window(MENU_LABEL) else { return };
     let state = app.state::<Arc<AppState>>();
     trim_menu(app, false);
+    quick::web_views();
     *state.menu_cursor.lock().unwrap() = Some(cursor);
     place_menu(&w, &state, cursor);
     let _ = w.show();
@@ -2088,22 +2161,11 @@ fn fmt_percent(v: f64, lang: &str) -> String {
 
 /// The readings stand in the icon's text only while the pointer is on it. Whatever lists the tray's icons (Windows'
 /// settings, another taskbar, a screen reader) takes that text for the program's name.
-fn hover_tray(tray: &tauri::tray::TrayIcon, on: bool) {
-    let state = tray.app_handle().state::<Arc<AppState>>();
+fn hover_tray(app: &AppHandle, on: bool) {
+    let state = app.state::<Arc<AppState>>();
     state.tray_hover.store(on, Ordering::SeqCst);
     let tip = if on { state.tray_tip.lock().unwrap().clone() } else { String::new() };
-    let tray = tray.clone();
-    // not from within the icon's own event
-    std::thread::spawn(move || {
-        let _ = tray.set_tooltip(Some(if tip.is_empty() { "PulseTray" } else { &tip }));
-    });
-}
-
-/// Is the pointer on the icon now?
-fn on_the_icon(tray: &tauri::tray::TrayIcon) -> bool {
-    let (Ok(Some(r)), Ok(p)) = (tray.rect(), tray.app_handle().cursor_position()) else { return false };
-    let (at, size) = (r.position.to_physical::<f64>(1.0), r.size.to_physical::<f64>(1.0));
-    (at.x..at.x + size.width).contains(&p.x) && (at.y..at.y + size.height).contains(&p.y)
+    taskbar::tip(if tip.is_empty() { "PulseTray" } else { &tip });
 }
 
 /// The tray icon's tooltip, in the app's language (the words of the popup's tiles: "İşlemci", "Pil").
@@ -2197,6 +2259,7 @@ pub fn run() {
         return;
     }
 
+    quick::begin();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -2206,7 +2269,7 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     if shortcut == &hotkey() && event.state() == ShortcutState::Pressed {
-                        toggle_popup(app, None);
+                        toggle_popup(app, None, Instant::now());
                     }
                 })
                 .build(),
@@ -2313,7 +2376,9 @@ pub fn run() {
                 hardware: Mutex::new(None),
                 last_blur_hide: AtomicU64::new(0),
                 opened_at: AtomicU64::new(0),
+                seen_at: AtomicU64::new(0),
                 opened_pressed: AtomicBool::new(false),
+                opening: Mutex::new(None),
                 revealing: AtomicU64::new(0),
                 blur_guard_until: AtomicU64::new(0),
                 popup_width: AtomicU32::new(DEFAULT_W),
@@ -2461,27 +2526,22 @@ pub fn run() {
             let tray = TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().expect("app icon").clone())
                 .tooltip("PulseTray")
-                .on_tray_icon_event(|tray, event| match event {
-                    TrayIconEvent::Click { button, button_state: MouseButtonState::Up, rect, position, .. } => {
-                        match button {
-                            MouseButton::Left => {
-                                let anchor = click_anchor(&rect, (position.x, position.y), key_pressed());
-                                toggle_popup(tray.app_handle(), Some(anchor));
-                            }
-                            MouseButton::Right => show_menu(tray.app_handle(), (position.x, position.y)),
-                            _ => {}
-                        }
-                    }
-                    // The pointer came onto the icon: a click may follow, wake the web views for it.
-                    TrayIconEvent::Move { .. } => warm_up(tray.app_handle()),
-                    TrayIconEvent::Enter { .. } => {
-                        warm_up(tray.app_handle());
-                        hover_tray(tray, true);
-                    }
-                    TrayIconEvent::Leave { .. } => hover_tray(tray, false),
-                    _ => {}
+                // (only if `taskbar` below could not take the icon over)
+                .on_tray_icon_event(|tray, event| {
+                    let (mouse, at) = match event {
+                        TrayIconEvent::Click { button, button_state: MouseButtonState::Up, position, .. } => match button {
+                            MouseButton::Left => (Mouse::Left, position),
+                            MouseButton::Right => (Mouse::Right, position),
+                            _ => return,
+                        },
+                        TrayIconEvent::Enter { position, .. } | TrayIconEvent::Move { position, .. } => (Mouse::Over, position),
+                        _ => return,
+                    };
+                    icon_event(tray.app_handle(), taskbar::Event { mouse, when: Instant::now(), at: Some((at.x, at.y)) });
                 })
                 .build(app)?;
+            let logo_px = app.default_window_icon().map(|i| (i.rgba().to_vec(), i.width())).unwrap_or_default();
+            taskbar::take_over(app.handle(), &tray, logo_px, "PulseTray", icon_event)?;
 
             let handle = app.handle().clone();
             let logo = app.default_window_icon().map(|i| i.clone().to_owned());
@@ -2706,13 +2766,13 @@ pub fn run() {
                             _ => logo.clone(),
                         };
                         if let Some(icon) = icon {
-                            let _ = tray.set_icon(Some(icon));
+                            taskbar::picture(icon.rgba().to_vec(), icon.width());
                         }
                         drawn = want;
                     }
                     // Leaving the icon is not always reported (a touch, a pointer that jumped away).
-                    if state.tray_hover.load(Ordering::SeqCst) && !on_the_icon(&tray) {
-                        hover_tray(&tray, false);
+                    if state.tray_hover.load(Ordering::SeqCst) && !taskbar::pointer_on_it() {
+                        hover_tray(&handle, false);
                     }
                     // The tooltip only needs to be roughly current: refresh it every ~5 s, and only on change.
                     if last_tip.elapsed() >= Duration::from_secs(5) {
@@ -2726,7 +2786,7 @@ pub fn run() {
                         if tip != last_tip_text {
                             *state.tray_tip.lock().unwrap() = tip.clone();
                             if state.tray_hover.load(Ordering::SeqCst) {
-                                let _ = tray.set_tooltip(Some(tip.clone()));
+                                taskbar::tip(&tip);
                             }
                             last_tip_text = tip;
                         }
@@ -2785,24 +2845,16 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tauri::{Position, Size};
-
-    fn rect(x: f64, y: f64, w: u32, h: u32) -> Rect {
-        Rect { position: Position::Physical(PhysicalPosition::new(x as i32, y as i32)), size: Size::Physical(PhysicalSize::new(w, h)) }
-    }
-
-    #[test]
-    fn rect_center_is_the_middle_of_a_real_icon_rect() {
-        assert_eq!(rect_center(&rect(3000.0, 1400.0, 24, 40)), Some((3012.0, 1420.0)));
-    }
 
     #[test]
     fn a_click_on_another_programs_taskbar_counts_where_the_pointer_is() {
-        let icon = rect(2214.0, 1393.0, 32, 32);
-        assert_eq!(click_anchor(&icon, (2225.0, 1410.0), false), (2230.0, 1409.0), "over Windows' own icon: its middle");
-        assert_eq!(click_anchor(&icon, (900.0, 30.0), false), (900.0, 30.0), "a bar at the top");
-        assert_eq!(click_anchor(&icon, (900.0, 30.0), true), (2230.0, 1409.0), "with the keyboard the pointer is anywhere");
-        assert_eq!(click_anchor(&rect(0.0, 0.0, 0, 0), (900.0, 1400.0), false), (900.0, 1400.0));
+        let icon = Some([2214, 1393, 2246, 1425]);
+        assert_eq!(click_anchor(icon, Some((2225.0, 1410.0)), false), Some((2230.0, 1409.0)), "over Windows' own icon: its middle");
+        assert_eq!(click_anchor(icon, Some((900.0, 30.0)), false), Some((900.0, 30.0)), "a bar at the top");
+        assert_eq!(click_anchor(icon, Some((900.0, 30.0)), true), Some((2230.0, 1409.0)), "with the keyboard the pointer is anywhere");
+        assert_eq!(click_anchor(None, Some((900.0, 1400.0)), false), Some((900.0, 1400.0)));
+        assert_eq!(click_anchor(icon, None, false), Some((2230.0, 1409.0)), "Windows did not say where the pointer is");
+        assert_eq!(click_anchor(None, None, false), None, "then the usual corner");
     }
 
     #[test]
@@ -2816,6 +2868,18 @@ mod tests {
         assert_eq!(toggle_for(true, LONG_AGO, LONG_AGO, 500), Close);
         assert_eq!(toggle_for(false, LONG_AGO, 100, 500), Nothing, "the press took the focus and closed it already");
         assert_eq!(toggle_for(false, 700, 300, 500), Open);
+        assert_eq!(toggle_for(true, 0, LONG_AGO, 500), Nothing, "still opening, however long that takes");
+    }
+
+    /// `taskbar` stands on tray-icon's own message and its counting.
+    #[test]
+    fn tray_icon_is_the_version_that_was_looked_at() {
+        let lock = include_str!("../Cargo.lock").replace('\r', "");
+        assert!(lock.contains("name = \"tray-icon\"\nversion = \"0.27.0\""), "look at WM_USER_TRAYICON in the new one, then change this line");
+        let src = include_str!("lib.rs");
+        for waits in [["tray.", "set_icon("], ["tray.", "set_tooltip("], ["t.", "rect()"]] {
+            assert!(!src.contains(&waits.concat()), "{waits:?} waits for the taskbar on the main thread");
+        }
     }
 
     #[test]
@@ -2824,12 +2888,6 @@ mod tests {
         assert!(stands(put, put) && stands((1861, 632, 735, 744), put));
         assert!(!stands((1698, 8, 736, 744), put), "the new size at the old place");
         assert!(!stands((1862, 630, 1064, 744), put));
-    }
-
-    #[test]
-    fn an_empty_rect_is_not_an_anchor() {
-        assert_eq!(rect_center(&rect(0.0, 0.0, 0, 0)), None);
-        assert_eq!(rect_center(&rect(500.0, 500.0, 0, 30)), None);
     }
 
     const AREA: (i32, i32, i32, i32) = (0, 0, 1920, 1040);

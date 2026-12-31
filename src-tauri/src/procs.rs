@@ -95,6 +95,15 @@ pub fn descendants(list: &[(u32, u32, i64, String)], root: u32) -> std::collecti
     }
 }
 
+/// The WebView2 processes `root` runs its own windows with. Not everything it started: a browser opened from it is a
+/// child too, and the user's.
+pub fn web_views(list: &[(u32, u32, i64, String)], root: u32) -> std::collections::HashSet<u32> {
+    let own: Vec<_> = list.iter().filter(|p| p.0 == root || p.3.eq_ignore_ascii_case("msedgewebview2.exe")).cloned().collect();
+    let mut out = descendants(&own, root);
+    out.remove(&root);
+    out
+}
+
 /// Page file in use and its current size, all page files together (bytes): what really sits in the page file,
 /// not "commit charge minus RAM" (which is what sysinfo reports as swap and can be ten gigabytes too high).
 #[cfg(windows)]
@@ -360,6 +369,21 @@ mod tests {
         ];
         let d = descendants(&list, 10);
         assert_eq!(d, std::collections::HashSet::from([10, 11, 12]));
+    }
+
+    #[test]
+    fn a_browser_opened_from_here_is_not_one_of_our_web_views() {
+        let p = |pid, parent, name: &str| (pid, parent, 100 + pid as i64, name.to_string());
+        let list = vec![
+            p(10, 1, "pulsetray.exe"),
+            p(11, 10, "msedgewebview2.exe"),
+            p(12, 11, "MSEdgeWebView2.exe"),
+            p(13, 10, "chrome.exe"),
+            p(14, 13, "chrome.exe"),
+            p(15, 10, "another.exe"),
+            p(16, 15, "msedgewebview2.exe"),
+        ];
+        assert_eq!(web_views(&list, 10), std::collections::HashSet::from([11, 12]));
     }
 
     #[test]

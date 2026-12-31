@@ -166,7 +166,6 @@ npm run tauri dev
 | Header: **Advanced** switch | Classic or Advanced view |
 | Header: fit icon, or a double click on an edge | resize the panel to what its tiles need (the icon appears when the panel is not that size) |
 | Header: pin icon | keep the panel open; drag and resize it |
-| Header (Advanced view): layers icon | quick switch between the Neumorphic and Glass styles |
 | Header (Advanced view): sun / moon icon | quick light / dark switch (the "System" choice stays in Settings) |
 | Header: gear icon | Settings |
 | Header: clock icon, or **Ctrl+H** | History |
@@ -261,7 +260,7 @@ pulsetray/
 ├── tests/                          node --test: settings rules, strings, tray menu
 ├── crates/
 │   ├── app-kit/                    self-update, unattended install, the command line's JSON Lines, announcements
-│   └── app-shell/                  its Tauri side: the update flow, the start and the end of the process
+│   └── app-shell/                  its Tauri side: the update flow, the start and the end of the process, the tray icon without waiting for the taskbar
 └── src-tauri/                      Rust backend and Tauri configuration
     ├── Cargo.toml  Cargo.lock  tauri.conf.json  capabilities/default.json  icons/
     └── src/
@@ -285,6 +284,7 @@ pulsetray/
 | `alerts.rs`, `toast.rs` | alert rules and Windows notifications |
 | `apps.rs`, `trayicon.rs`, `batteryreport.rs`, `usage.rs`, `autostart.rs` | app icons and actions, the live tray icon, battery history from `powercfg`, per-day network totals, start at login |
 | `shell.rs` | when an update may go in, and what the interface hears about it (check, download, SHA-256 check, install and roll-back are in `crates/app-kit`) |
+| `quick.rs`, `opening.rs` | the panel opens at once on a busy PC too: priority of the own processes, and a line in the log when an opening took long |
 | `settle.rs` | an older download's versioned file name becomes `PulseTray.exe` |
 | `cli.rs` | the command line (`--cli`): `snapshot`, `watch`, `processes` on the same sampler (JSON Lines output, options, help and Ctrl+C: `cli_io.rs` in `crates/app-kit`) |
 
