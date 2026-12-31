@@ -8,21 +8,23 @@
 //!
 //! Here one thread of its own talks to the taskbar (`talk`), the clicks are taken from the icon's window before
 //! tray-icon sees them (`proc`), and they are handed over by a second thread (`carry`) without asking anybody anything.
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use tauri::tray::TrayIcon;
-use tauri::{AppHandle, Runtime};
-use windows::Win32::Foundation::{ERROR_TIMEOUT, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+use tauri::{AppHandle, Runtime, WebviewWindow};
+use windows::Win32::Foundation::{ERROR_SUCCESS, ERROR_TIMEOUT, GetLastError, HWND, LPARAM, LRESULT, POINT, SetLastError, WPARAM};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_DATA_FLAGS, NOTIFY_ICON_MESSAGE,
+    DefSubclassProc, ITaskbarList2, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_DATA_FLAGS, NOTIFY_ICON_MESSAGE,
     NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, SetWindowSubclass, Shell_NotifyIconGetRect, Shell_NotifyIconW,
+    TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIcon, DestroyIcon, GetCursorPos, HICON, RegisterWindowMessageW, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP,
+    CreateIcon, DestroyIcon, GetCursorPos, GetWindowThreadProcessId, HICON, IsWindow, RegisterWindowMessageW, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
+    WM_RBUTTONUP,
 };
 use windows::core::w;
 
@@ -99,6 +101,7 @@ static CARRY: OnceLock<Sender<Event>> = OnceLock::new();
 static RESTART: AtomicU32 = AtomicU32::new(0);
 /// tray-icon's number for the icon, as the taskbar's messages give it (0: none came yet).
 static NUMBER: AtomicU32 = AtomicU32::new(0);
+static RIGHT_STAYS: AtomicBool = AtomicBool::new(false);
 
 fn known() -> MutexGuard<'static, Known> {
     KNOWN.lock().unwrap_or_else(|e| e.into_inner())
@@ -141,6 +144,10 @@ pub fn pointer_on_it() -> bool {
     matches!((last_place(), pointer()), (Some(p), Some(at)) if holds(p, at))
 }
 
+pub fn middle(p: Place) -> (f64, f64) {
+    ((p[0] + p[2]) as f64 / 2.0, (p[1] + p[3]) as f64 / 2.0)
+}
+
 fn holds(p: Place, (x, y): (f64, f64)) -> bool {
     (p[0] as f64..p[2] as f64).contains(&x) && (p[1] as f64..p[3] as f64).contains(&y)
 }
@@ -171,27 +178,88 @@ pub fn take_over<R: Runtime>(
         .spawn(move || talk(hwnd, Told { picture: Some(first), tip, icon: None, id: 0 }))?;
     let app2 = app.clone();
     std::thread::Builder::new().name("taskbar-clicks".into()).spawn(move || {
-        ahead();
+        crate::quick::thread();
         let on = std::sync::Arc::new(on);
         for e in rx {
             let (on, app) = (on.clone(), app2.clone());
             let _ = app2.run_on_main_thread(move || on(&app, e));
         }
     })?;
+    // the icon may not be there: a taskbar that was busy when the app started did not take it, and nobody would say it again
+    wish(|w| {
+        w.tip.get_or_insert_with(|| text.to_owned());
+    });
     app.run_on_main_thread(move || {
+        // a click must not wait behind ordinary work
+        crate::quick::thread();
         let _ = unsafe { SetWindowSubclass(HWND(hwnd as _), Some(proc), SUBCLASS, 0) };
     })?;
     Ok(())
 }
 
-/// A click must not wait behind ordinary work.
-fn ahead() {
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+/// The icon has a native menu: tray-icon opens it, so the right button stays its own.
+pub fn leave_right_clicks() {
+    RIGHT_STAYS.store(true, Ordering::SeqCst);
+}
+
+enum Window {
+    NoButton,
+    FullScreen(bool),
+}
+
+/// The windows without a button: a new taskbar is told about them again.
+static WITHOUT: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+/// The window gets no button on the taskbar.
+pub fn no_button<R: Runtime>(w: &WebviewWindow<R>) {
+    let Ok(hwnd) = w.hwnd().map(|h| h.0 as isize) else { return };
+    {
+        let mut all = WITHOUT.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|&h| h != hwnd && ours(h));
+        all.push(hwnd);
+    }
+    about(hwnd, Window::NoButton);
+}
+
+fn ours(hwnd: isize) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(HWND(hwnd as _), Some(&mut pid)) };
+    pid == std::process::id()
+}
+
+/// The window fills the screen (or no longer does): the taskbar goes out of its way.
+pub fn full_screen(hwnd: isize, yes: bool) {
+    about(hwnd, Window::FullScreen(yes));
+}
+
+/// Both make the caller wait as long as the taskbar is busy (measured), so they are said from a thread of their own, one
+/// after the other. (The progress on the button does not wait.)
+fn about(hwnd: isize, what: Window) {
+    static SAY: OnceLock<Sender<(isize, Window)>> = OnceLock::new();
+    let tx = SAY.get_or_init(|| {
+        let (tx, rx) = channel::<(isize, Window)>();
+        let _ = std::thread::Builder::new().name("taskbar-windows".into()).spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            for (hwnd, what) in rx {
+                let Ok(list) = CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_INPROC_SERVER) else { continue };
+                let hwnd = HWND(hwnd as _);
+                let _ = list.HrInit().and_then(|()| match what {
+                    Window::NoButton => list.DeleteTab(hwnd),
+                    Window::FullScreen(yes) => list.MarkFullscreenWindow(hwnd, yes),
+                });
+            }
+        });
+        tx
+    });
+    let _ = tx.send((hwnd, what));
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
     if msg == CALLBACK {
         NUMBER.store(wp.0 as u32, Ordering::Relaxed);
+        if matches!(lp.0 as u32, WM_RBUTTONDOWN | WM_RBUTTONUP) && RIGHT_STAYS.load(Ordering::Relaxed) {
+            return unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+        }
         let mouse = match lp.0 as u32 {
             WM_LBUTTONUP => Some(Mouse::Left),
             WM_RBUTTONUP => Some(Mouse::Right),
@@ -205,6 +273,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id
     }
     if msg != 0 && msg == RESTART.load(Ordering::Relaxed) {
         wish(|w| w.anew = true);
+        let again = WITHOUT.lock().map(|all| all.clone()).unwrap_or_default();
+        again.into_iter().filter(|&h| ours(h)).for_each(|h| about(h, Window::NoButton));
         return LRESULT(0);
     }
     unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
@@ -238,6 +308,8 @@ struct Told {
 
 /// The one thread that waits for the taskbar.
 fn talk(hwnd: isize, mut told: Told) {
+    // (it shares a lock with the thread the windows live on)
+    crate::quick::thread();
     let hwnd = HWND(hwnd as _);
     let mut pause = Duration::ZERO;
     loop {
@@ -246,7 +318,7 @@ fn talk(hwnd: isize, mut told: Told) {
             if pause.is_zero() {
                 k = CHANGED.wait_while(k, |k| k.wishes.none()).unwrap_or_else(|e| e.into_inner());
             } else {
-                // only a question for the place is answered during the pause
+                // (a question for the place ends the pause)
                 k = CHANGED.wait_timeout_while(k, pause, |k| !k.wishes.place).unwrap_or_else(|e| e.into_inner()).0;
             }
             std::mem::take(&mut k.wishes)
@@ -296,7 +368,8 @@ fn talk(hwnd: isize, mut told: Told) {
             let ok = say(NIM_MODIFY, hwnd, &told, flags);
             let busy = !ok && unsafe { GetLastError() } == ERROR_TIMEOUT;
             // not there at all (the taskbar came later than the app, or lost it): it is put there
-            ok || (!busy && say(NIM_ADD, hwnd, &told, NIF_MESSAGE | NIF_ICON | NIF_TIP))
+            // (or the app is on its way out and has just taken it away)
+            ok || (!busy && unsafe { IsWindow(Some(hwnd)) }.as_bool() && say(NIM_ADD, hwnd, &told, NIF_MESSAGE | NIF_ICON | NIF_TIP))
         };
         if done {
             if let Some(old) = old {
@@ -327,6 +400,8 @@ fn say(what: NOTIFY_ICON_MESSAGE, hwnd: HWND, told: &Told, mut flags: NOTIFY_ICO
     }
     d.uFlags = flags;
     d.szTip = short(&told.tip);
+    // (a timeout of before must not be taken for one of this call)
+    unsafe { SetLastError(ERROR_SUCCESS) };
     unsafe { Shell_NotifyIconW(what, &d) }.as_bool()
 }
 
@@ -389,6 +464,26 @@ fn planes(rgba: &[u8], size: usize) -> (Vec<u8>, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `CALLBACK`, `number` and "the handle of the icon's window" are how tray-icon 0.27.0 works. A new version: read its
+    /// Windows part again, try the clicks for real, then change the number here.
+    #[test]
+    fn tray_icon_is_the_version_that_was_looked_at() {
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let apps = here.ancestors().nth(2).unwrap();
+        let mut places = vec![here.to_owned(), apps.to_owned()];
+        places.extend(std::fs::read_dir(apps).unwrap().flatten().map(|d| d.path()));
+        let locks = places.iter().flat_map(|p| [p.join("Cargo.lock"), p.join("src-tauri/Cargo.lock")]);
+        let mut seen = 0;
+        for lock in locks {
+            let Ok(text) = std::fs::read_to_string(&lock) else { continue };
+            let mut lines = text.lines().skip_while(|l| *l != "name = \"tray-icon\"").skip(1);
+            let Some(version) = lines.next() else { continue };
+            seen += 1;
+            assert_eq!(version, "version = \"0.27.0\"", "{}", lock.display());
+        }
+        assert!(seen > 0, "no Cargo.lock was found");
+    }
 
     #[test]
     fn a_wish_that_did_not_get_through_never_beats_a_newer_one() {

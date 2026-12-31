@@ -73,7 +73,7 @@ test("gauge: VRAM keeps the GPU counters on; the latency row follows live sample
   const hud = read("src/routes/hud/+page.svelte");
   assert.match(hud, /const PING_STALE_MS = 4000;/);
   assert.match(hud, /samples\.find\(\(x\) => x\.target !== GATEWAY\)/, "the router's ~1 ms is not the connection's latency");
-  assert.match(hud, /m = e\.payload;\s*dropStalePing\(\);/);
+  assert.match(hud, /onMetrics\(e\.payload\);\s*dropStalePing\(\);/);
   assert.doesNotMatch(hud, /if \(!running\) \{\s*ping = null;\s*return;/, "continuous mode (running: false) counts too");
 });
 

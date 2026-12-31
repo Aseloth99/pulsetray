@@ -44,9 +44,13 @@ fn smallest(cfg: &WindowConfig, width: f64, height: f64) -> Option<(f64, f64)> {
     (width > 0.0 && height > 0.0 && (w > width || h > height)).then(|| (w.min(width), h.min(height)))
 }
 
-/// Makes a window of tauri.conf.json; a see-through one stays it (`clear`).
+/// Makes a window of tauri.conf.json; a see-through one stays it (`clear`). That it gets no button on the taskbar is said
+/// by `taskbar`: the window library would wait for the taskbar, here and whenever that one starts anew.
 pub fn make<R: Runtime>(app: &AppHandle<R>, cfg: &WindowConfig) -> tauri::Result<WebviewWindow<R>> {
-    let w = builder(app, cfg)?.build()?;
+    let w = builder(app, cfg)?.skip_taskbar(false).build()?;
+    if cfg.skip_taskbar {
+        crate::taskbar::no_button(&w);
+    }
     if cfg.transparent {
         crate::clear::keep_window(&w);
     }
@@ -69,6 +73,7 @@ pub fn hide<R: Runtime>(window: &WebviewWindow<R>) {
 
 /// Shows the main window (restoring a minimised one, keeping it maximised if it was) and brings it to the front.
 pub fn show<R: Runtime>(app: &AppHandle<R>) {
+    crate::quick::for_a_moment(app);
     if let Some(w) = app.get_webview_window(MAIN) {
         set_webview_visible(&w, true);
         let _ = w.unminimize();

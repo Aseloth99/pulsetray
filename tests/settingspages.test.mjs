@@ -62,7 +62,7 @@ test("every setting is on its page, once", () => {
     general: ["LANG_PREFS as id", "setAutostart(!autostart)", "settings.hotkey = !settings.hotkey", "settings.diskMonitor = !settings.diskMonitor", "onclick={toggleLhm}", '<span class="sub">{tr("lhmPort")}</span>', "onclick={confirmLhm}", "settings.csvLog = !settings.csvLog", "settings.keepHistory = !settings.keepHistory", "onclick={clearHistory}", "CSV_EVERY as secs", 'invoke("open_csv_folder")'],
     appearance: ["themes as [id, key]", "STYLE_MODES as id", "TRAY_ICONS as id", "HISTORY_CHOICES as secs"],
     modules: ["settings.tileSets[modTab] as tile", "settings.toggle(modTab, tile.id)", "openDetail = openDetail === tile.id", "settings.resetDetail(tile.id)", "removeTarget(t)", "addTarget();", "onclick={resetTargets}"],
-    hud: ["setHud({ on: !settings.hud.on })", "HUD_ITEMS as id", "moveHud(id, -1)", "HUD_OPACITY as op", "setHud({ locked: !settings.hud.locked })", "setHud({ hideFullscreen: !settings.hud.hideFullscreen })"],
+    hud: ["setHud({ on: !settings.hud.on })", "HUD_ITEMS as id", "HUD_RINGS as id", "setHud({ compact: !settings.hud.compact })", "moveHud(id, -1)", "HUD_OPACITY as op", "setHud({ locked: !settings.hud.locked })", "setHud({ hideFullscreen: !settings.hud.hideFullscreen })"],
     alerts: ["ALERT_ROWS as a", "settings.setAlerts({ [a.id]: !on }", "settings.setAlerts({ [c.key]: v }"],
     about: ["settings.autoCheck = !settings.autoCheck", "settings.autoUpdate = !settings.autoUpdate", "onclick={checkNow}", 'invoke("open_site", { url: SITE })', 'invoke("quit_app")', 'tr("menuUpdate")'],
   };

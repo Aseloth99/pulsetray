@@ -143,7 +143,7 @@ test("the update screen hugs its content even in a popup with a size of the user
   assert.match(fn("fit_update_view"), /if !size_is_fixed\(&state\) \{\s*set_popup_height\(/, "an auto-fitting popup fits as before");
   assert.match(fn("fit_update_view"), /get_or_insert\(now\)/, "only the first fit puts the user's size aside");
   assert.match(fn("leave_update_view"), /\.take\(\)/);
-  assert.match(fn("show_popup"), /update_view_saved\.lock\(\)\.unwrap\(\)\.take\(\)[\s\S]*?w\.set_size\(s\)/, "hidden on the update screen");
+  assert.match(fn("open_popup"), /update_view_saved\.lock\(\)\.unwrap\(\)\.take\(\)[\s\S]*?w\.set_size\(s\)/, "hidden on the update screen");
   for (const name of ["fit_update_view", "leave_update_view"]) assert.match(rs, new RegExp(`\\n\\s+${name},\\n`), `${name} is registered`);
 });
 

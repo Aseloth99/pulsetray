@@ -33,6 +33,7 @@
     CSV_EVERY,
     TRAY_ICONS,
     HUD_ITEMS,
+    HUD_RINGS,
     toggleHudItem,
     moveHudItem,
     DISK_PCTS,
@@ -729,6 +730,7 @@
   }
   // At least one number stays on the gauge; a new one goes to the end (Sıra moves it).
   const toggleHud = (id: HudItem) => setHud({ items: toggleHudItem(settings.hud.items, id) });
+  const toggleRing = (id: HudItem) => setHud({ rings: toggleHudItem(settings.hud.rings, id) });
   const moveHud = (id: HudItem, dir: -1 | 1) => setHud({ items: moveHudItem(settings.hud.items, id, dir) });
   const hudRows = $derived(settings.hud.items.filter((k) => k !== "fps"));
 
@@ -966,6 +968,10 @@
     const unHud = listen<boolean>("hud-toggled", (e) => {
       if (settings.hud.on !== e.payload) setHud({ on: e.payload });
     });
+    // A click on the gauge made it small or opened it.
+    const unHudSmall = listen<boolean>("hud-compact", (e) => {
+      if (settings.hud.compact !== e.payload) setHud({ compact: e.payload });
+    });
     // Files dropped on the window from Explorer: who is using them? Not over the update screen, which may be at work.
     const here = { target: { kind: "WebviewWindow", label: "main" } } as const; // not over the gauge or the tray menu
     const drops = [
@@ -1005,6 +1011,7 @@
       stopUpdate();
       unOpenUpdate.then((f) => f());
       unHud.then((f) => f());
+      unHudSmall.then((f) => f());
       unTheme.then((f) => f());
     };
   });
@@ -1877,6 +1884,27 @@
               </SettingRow>
             </SettingGroup>
             {#if settings.hud.on}
+              <SettingGroup>
+                <SettingRow icon="fit" title={tr("hudCompact")} desc={tr("hudCompactDesc")}>
+                  <button
+                    class="switch"
+                    class:on={settings.hud.compact}
+                    role="switch"
+                    aria-checked={settings.hud.compact}
+                    aria-label={tr("hudCompact")}
+                    onclick={() => setHud({ compact: !settings.hud.compact })}><i></i></button
+                  >
+                </SettingRow>
+                <SettingRow icon="gauge" title={tr("hudRings")} desc={tr("hudRingsDesc")}>
+                  <div class="seg wrap" role="group" aria-label={tr("hudRings")}>
+                    {#each HUD_RINGS as id (id)}
+                      <button class:on={settings.hud.rings.includes(id)} aria-pressed={settings.hud.rings.includes(id)} onclick={() => toggleRing(id)}
+                        >{hudLabel(id)}</button
+                      >
+                    {/each}
+                  </div>
+                </SettingRow>
+              </SettingGroup>
               <SettingGroup>
                 <SettingRow icon="sliders" title={tr("hudItems")} desc={tr("hudItemsDesc")}>
                   <div class="seg wrap" role="group" aria-label={tr("hudItems")}>

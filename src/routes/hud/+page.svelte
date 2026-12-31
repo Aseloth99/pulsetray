@@ -20,14 +20,19 @@
   import type { Lang } from "#lib/i18n.ts";
   import { primaryGpu, gpuMemShare, type Metrics, type PingSample } from "#lib/metrics.svelte.ts";
   import { celsius, spaceLow } from "#lib/format.ts";
+  import { CPU_HOT_C, ringOrder, tooHot } from "#lib/hudorder.ts";
 
   /**
    * Desktop mini gauge: a few live numbers in a small always-on-top window (see hud.rs). Its settings come from
    * Rust (`get_hud` / "hud-config"); it never writes the settings itself (only the main window does).
+   * Small, it is a strip of rings with nothing but percentages; a click switches between the two.
    */
   let cfg = $state<HudSettings>({ ...settings.hud });
   let m = $state<Metrics | null>(null);
   let card = $state<HTMLElement>();
+  /** The corner that holds still when the size changes: the card is drawn there while the window follows. */
+  let right = $state(false);
+  let bottom = $state(false);
 
   let systemDark = $state(false);
   const theme = $derived(settings.theme === "system" ? (systemDark ? "dark" : "light") : settings.theme);
@@ -54,7 +59,7 @@
     aside?: { text: string; low: boolean };
     pct?: number;
     color: string;
-    tip?: string;
+    warn?: boolean;
   };
   const pct = (used: number, total: number) => (total > 0 ? (used / total) * 100 : 0);
 
@@ -74,6 +79,26 @@
   function dropStalePing() {
     if (ping && Date.now() - ping.at > PING_STALE_MS) ping = null;
   }
+
+  /** What is too hot, full or nearly empty right now (see `tooHot` for why it has a memory). A busy processor or graphics card is
+   *  no warning: that is what they are for. */
+  let warn = $state<Partial<Record<HudItem, boolean>>>({});
+  /** When a frame rate was last measured: between two games the row steps aside, over a loading screen it stays. */
+  let fpsAt = $state(0);
+  const FPS_STALE_MS = 10_000;
+  function onMetrics(v: Metrics) {
+    m = v;
+    const g = primaryGpu(v.gpus);
+    const share = g ? gpuMemShare(g) : null;
+    warn = {
+      cpu: tooHot(!!warn.cpu, v.cpuTempC, CPU_HOT_C),
+      gpu: tooHot(!!warn.gpu, g?.sensors?.tempC, settings.alerts.gpuTemp),
+      ram: tooHot(!!warn.ram, pct(v.memUsed, v.memTotal), 90),
+      vram: tooHot(!!warn.vram, share, 95),
+      battery: v.battery.present && !v.battery.charging && v.battery.percent <= 15,
+    };
+    if (v.fps?.fps != null) fpsAt = Date.now();
+  }
   const clock = (lang: string) => new Date().toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
   const rows = $derived.by((): Row[] => {
     if (!m) return [];
@@ -83,15 +108,15 @@
       if (id === "cpu") {
         // like the GPU row: the temperature next to the load when there is a sensor
         const temp = m.cpuTempC != null ? ` · ${celsius(m.cpuTempC)}` : "";
-        out.push({ id, label: "CPU", value: `${pc(m.cpuUsage)}${temp}`, pct: m.cpuUsage, color: "var(--cpu)" });
+        out.push({ id, label: "CPU", value: `${pc(m.cpuUsage)}${temp}`, pct: m.cpuUsage, color: "var(--cpu)", warn: warn.cpu });
       } else if (id === "gpu") {
         const g = primaryGpu(m.gpus);
         if (!g) continue;
         const temp = g.sensors?.tempC != null ? ` · ${celsius(g.sensors.tempC)}` : "";
-        out.push({ id, label: "GPU", value: `${pc(g.usage)}${temp}`, pct: g.usage, color: "var(--gpu)" });
+        out.push({ id, label: "GPU", value: `${pc(g.usage)}${temp}`, pct: g.usage, color: "var(--gpu)", warn: warn.gpu });
       } else if (id === "ram") {
         const p = pct(m.memUsed, m.memTotal);
-        out.push({ id, label: "RAM", value: pc(p), pct: p, color: "var(--mem)" });
+        out.push({ id, label: "RAM", value: pc(p), pct: p, color: "var(--mem)", warn: warn.ram });
       } else if (id === "net") {
         // side by side, and nothing moves when a number gets longer: arrows and units keep their places
         out.push({
@@ -112,15 +137,15 @@
         const g = primaryGpu(m.gpus);
         const share = g ? gpuMemShare(g) : null;
         if (share == null) continue;
-        out.push({ id, label: "VRAM", value: pc(share), pct: share, color: "var(--gpu)" });
+        out.push({ id, label: "VRAM", value: pc(share), pct: share, color: "var(--gpu)", warn: warn.vram });
       } else if (id === "ping") {
         if (!ping) continue; // only while a ping test runs
         out.push({
           id,
           label: tr("ping"),
           value: ping.rtt == null ? "—" : `${Math.round(ping.rtt)} ms`,
+          aside: { text: ping.target, low: false },
           color: "var(--net)",
-          tip: ping.target,
         });
       } else if (id === "battery") {
         if (!m.battery.present) continue;
@@ -130,6 +155,7 @@
           value: `${pc(m.battery.percent)}${m.battery.charging ? " ⚡" : ""}`,
           pct: m.battery.percent,
           color: "var(--bat)",
+          warn: warn.battery,
         });
       } else if (id === "clock") {
         out.push({ id, label: tr("hudClock"), value: clock(settings.lang), color: "var(--muted)" });
@@ -141,29 +167,49 @@
   /**
    * FPS on top, large, coloured by how smooth it is (60 and up green, 30–59 orange, below 30 red): in a game it is
    * the number one looks for first. No bar: frame rates have no top (the refresh rate doesn't cap every game).
+   * Without a game it steps aside, unless it is all there is or the measurement was refused (then it says so).
    */
+  const fpsShown = (alone: boolean) => alone || !!m?.fps?.error || Date.now() - fpsAt < FPS_STALE_MS;
+  const fpsTone = (v: number | null) => (v == null ? "none" : v >= 60 ? "good" : v >= 30 ? "mid" : "low");
   const fpsView = $derived.by(() => {
-    if (!m || !cfg.items.includes("fps")) return null;
+    if (!m || !cfg.items.includes("fps") || !fpsShown(!rows.length)) return null;
     const f = m.fps;
     const v = f?.fps ?? null;
-    const tone = v == null ? "none" : v >= 60 ? "good" : v >= 30 ? "mid" : "low";
     const side =
       v != null && f?.frameMs != null ? `${num(f.frameMs, 1)} ms` : f?.error === "denied" ? tr("fpsNoAccess") : "";
     // the 1 % low, coloured like the frame rate by the same steps (it is the number that shows a stutter)
     const l = v != null ? (f?.low1 ?? null) : null;
-    const low = l == null ? null : { num: String(Math.round(l)), tone: l >= 60 ? "good" : l >= 30 ? "mid" : "low" };
-    const lowTip = l == null ? "" : tr("fpsLowTip").replace("{v}", num(l, 1));
-    const tip = !f
-      ? ""
-      : f.error === "denied"
-        ? tr("fpsDenied")
-        : f.error
-          ? tr("fpsFailed")
-          : v != null
-            ? [f.app, `${num(v, 1)} FPS`, f.frameMs != null ? `${num(f.frameMs, 1)} ms` : ""].filter(Boolean).join(" · ") +
-              (lowTip ? `\n${lowTip}` : "")
-            : `${f.app ? `${f.app}: ` : ""}${tr("fpsNone")}`;
-    return { num: v != null ? String(Math.round(v)) : "—", tone, side, tip, low };
+    const low = l == null ? null : { num: String(Math.round(l)), tone: fpsTone(l) };
+    return { num: v != null ? String(Math.round(v)) : "—", tone: fpsTone(v), side, low };
+  });
+
+  /** The small gauge. What runs too hot shows its temperature in place of the percentage: that is the number to look at then. */
+  type Ring = { id: HudItem; label: string; text: string; pct: number; color: string; warn?: boolean };
+  const rings = $derived.by((): Ring[] => {
+    if (!m) return [];
+    const out: Ring[] = [];
+    const add = (id: HudItem, label: string, value: number, color: string, tempC?: number | null) => {
+      const text = warn[id] && tempC != null ? `${Math.round(tempC)}°` : String(Math.round(value));
+      out.push({ id, label, text, pct: Math.min(100, Math.max(0, value)), color: warn[id] ? "var(--k-fps-low)" : color, warn: warn[id] });
+    };
+    const g = primaryGpu(m.gpus);
+    const order = ringOrder(cfg.rings, cfg.items);
+    for (const id of order) {
+      if (id === "cpu") add(id, "CPU", m.cpuUsage, "var(--cpu)", m.cpuTempC);
+      else if (id === "ram") add(id, "RAM", pct(m.memUsed, m.memTotal), "var(--mem)");
+      else if (id === "gpu" && g) add(id, "GPU", g.usage, "var(--gpu)", g.sensors?.tempC);
+      else if (id === "vram") {
+        const share = g ? gpuMemShare(g) : null;
+        if (share != null) add(id, "VRAM", share, "var(--gpu)");
+      } else if (id === "disk") add(id, tr("disk"), m.diskActive, "var(--disk)");
+      else if (id === "battery" && m.battery.present) add(id, tr("battery"), m.battery.percent, "var(--bat)");
+    }
+    if (order.includes("fps") && fpsShown(!out.length)) {
+      const v = m.fps?.fps ?? null;
+      const color = { none: "var(--muted)", good: "var(--k-fps)", mid: "var(--k-fps-mid)", low: "var(--k-fps-low)" }[fpsTone(v)];
+      out.unshift({ id: "fps", label: "FPS", text: v == null ? "—" : String(Math.round(v)), pct: v == null ? 0 : 100, color });
+    }
+    return out;
   });
 
   /** Tells Rust how big the window must be (the card, nothing around it) — only when it really changed: resizing
@@ -172,25 +218,51 @@
   async function reportSize() {
     await tick();
     if (!card) return;
-    const size = `${card.offsetWidth}x${card.offsetHeight}`;
+    // (not offsetWidth: it rounds, and at 150 % a card of 203.6 px was cut by half a pixel)
+    const box = card.getBoundingClientRect();
+    const [width, height] = [Math.ceil(box.width - 0.05), Math.ceil(box.height - 0.05)];
+    const size = `${width}x${height}`;
     if (size === reported) return;
     reported = size;
-    invoke("set_hud_size", { width: card.offsetWidth, height: card.offsetHeight }).catch(() => {});
+    invoke("set_hud_size", { width, height }).catch(() => {});
   }
   $effect(() => {
     rows.map((r) => r.id).join();
+    rings.map((r) => r.id).join();
     fpsView === null;
     cfg.items.join();
+    cfg.compact;
     settings.lang;
     reportSize();
   });
 
+  /** Where the button went down; null once it moves the gauge, or is up again. */
+  let press: { x: number; y: number } | null = null;
+  /** A hand on the button is never quite still: up to here it is a click. */
+  const DRAG_PX = 4;
+  let switched = 0;
   function onDown(e: MouseEvent) {
     if (e.button !== 0 || cfg.locked) return;
-    // Rust runs the system's move loop (see `start_move` in lib.rs); the window API's startDragging() needs a
-    // permission this window does not have, and was refused without a word.
     e.preventDefault();
-    invoke("start_move").catch(() => {});
+    press = { x: e.screenX, y: e.screenY };
+  }
+  function onMove(e: MouseEvent) {
+    if (!press) return;
+    if (!(e.buttons & 1)) press = null;
+    else if (Math.max(Math.abs(e.screenX - press.x), Math.abs(e.screenY - press.y)) > DRAG_PX) {
+      press = null;
+      // Rust runs the system's move loop (see `start_move` in lib.rs); the window API's startDragging() needs a
+      // permission this window does not have, and was refused without a word.
+      invoke("start_move").catch(() => {});
+    }
+  }
+  function onUp(e: MouseEvent) {
+    if (e.button !== 0 || !press) return;
+    press = null;
+    // the second click of a double click is not a wish to have it back as it was
+    if (e.timeStamp - switched < 400) return;
+    switched = e.timeStamp;
+    invoke("hud_switch", { compact: !cfg.compact }).catch(() => {});
   }
 
   onMount(() => {
@@ -201,11 +273,14 @@
     invoke<HudSettings>("get_hud")
       .then((c) => (cfg = c))
       .catch(() => {});
+    const holdCorner = (c: [boolean, boolean]) => ([right, bottom] = c);
+    invoke<[boolean, boolean]>("hud_corner").then(holdCorner, () => {});
+    const unCorner = listen<[boolean, boolean]>("hud-corner", (e) => holdCorner(e.payload));
     invoke<Metrics>("get_metrics")
-      .then((v) => (m = v))
+      .then(onMetrics)
       .catch(() => {});
     const unMetrics = listen<Metrics>("metrics", (e) => {
-      m = e.payload;
+      onMetrics(e.payload);
       dropStalePing(); // the metrics come every second, pings or not
     });
     invoke<{ status: { running: boolean }; targets: { target: string; hist: (number | null)[] }[] }>("get_ping_state")
@@ -231,6 +306,7 @@
     });
     return () => {
       mq.removeEventListener("change", onMq);
+      unCorner.then((f) => f());
       unMetrics.then((f) => f());
       unPing.then((f) => f());
       unCfg.then((f) => f());
@@ -239,33 +315,49 @@
   });
 </script>
 
-<svelte:window oncontextmenu={(e) => e.preventDefault()} />
+<svelte:window oncontextmenu={(e) => e.preventDefault()} onmousemove={onMove} onmouseup={onUp} />
 
+<!-- No tooltips on the gauge: Windows' own (white, over the rows) hid the very numbers one was looking at. -->
+<div class="stage" class:right class:bottom>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="card"
+  class:small={cfg.compact}
   class:locked={cfg.locked}
   bind:this={card}
   style="--alpha:{Math.round(alpha * 100)}%"
   onmousedown={onDown}
-  title={cfg.locked ? "" : tr("hudDragTip")}
 >
+{#if cfg.compact}
+  {#each rings as r (r.id)}
+    <div class="ring" class:warn={r.warn}>
+      <svg width="38" height="38" viewBox="0 0 38 38" aria-hidden="true">
+        <circle class="track" cx="19" cy="19" r="16.5" />
+        <circle class="arc" cx="19" cy="19" r="16.5" stroke={r.color} pathLength="100" stroke-dasharray="{r.pct} 100" transform="rotate(-90 19 19)" />
+      </svg>
+      <b>{r.text}</b>
+      <span class="k" style="color:var(--k-{r.id})">{r.label}</span>
+    </div>
+  {:else}
+    <span class="v">PulseTray</span>
+  {/each}
+{:else}
   {#if fpsView}
-    <div class="fps {fpsView.tone}" title={fpsView.tip || undefined}>
+    <div class="fps {fpsView.tone}">
       <b>{fpsView.num}</b><span class="u">FPS</span>
       {#if fpsView.low}<span class="low1 {fpsView.low.tone}"><i>{tr("fpsLow")}</i>{fpsView.low.num}</span>{/if}
       {#if fpsView.side}<span class="ms">{fpsView.side}</span>{/if}
     </div>
   {/if}
   {#each rows as r (r.id)}
-    <div class="row" title={r.tip || undefined}>
+    <div class="row">
       <span class="k" style="color:var(--k-{r.id})">{r.label}</span>
       {#if r.pair}
         <span class="pair">
           {#each r.pair as [arrow, num, unit] (arrow)}<span class="half"><i>{arrow}</i><b>{num}</b><u>{unit}</u></span>{/each}
         </span>
       {:else}
-        <span class="v">{#if r.aside}<span class={["aside", { low: r.aside.low }]}>{r.aside.text}</span>{/if}{r.value}</span>
+        <span class="v" class:warn={r.warn}>{#if r.aside}<span class={["aside", { low: r.aside.low }]}>{r.aside.text}</span>{/if}{r.value}</span>
       {/if}
       {#if r.pct != null}
         <span class="bar"><i style="width:{Math.min(100, Math.max(0, r.pct))}%;background:{r.color}"></i></span>
@@ -274,6 +366,8 @@
   {:else}
     {#if !fpsView}<div class="row"><span class="v">PulseTray</span></div>{/if}
   {/each}
+{/if}
+</div>
 </div>
 
 <style>
@@ -283,7 +377,21 @@
     margin: 0;
     overflow: hidden;
   }
+  /* the whole window; the card stands at the corner that holds still while the window takes the card's size */
+  .stage {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: flex-start;
+  }
+  .stage.right {
+    justify-content: flex-end;
+  }
+  .stage.bottom {
+    align-items: flex-end;
+  }
   .card {
+    flex: none;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -295,7 +403,7 @@
     border: 1px solid color-mix(in srgb, var(--lo) 40%, transparent);
     font-size: 12px;
     font-variant-numeric: tabular-nums;
-    cursor: grab;
+    cursor: pointer;
     user-select: none;
     box-sizing: border-box;
   }
@@ -427,8 +535,69 @@
   .fps.none {
     color: var(--muted);
   }
+  .card:hover:not(.locked) {
+    border-color: color-mix(in srgb, var(--text) 32%, transparent);
+  }
   .card.locked {
     cursor: default;
+  }
+  /* small: four rings are exactly as wide as the open card, so nothing shifts sideways */
+  .card.small {
+    flex-direction: row;
+    gap: 10px;
+    width: auto;
+    padding: 7px 10px 6px;
+  }
+  .ring {
+    display: grid;
+    justify-items: center;
+    row-gap: 1px;
+    animation: come 0.16s ease-out;
+  }
+  .ring svg,
+  .ring b {
+    grid-area: 1 / 1;
+  }
+  .ring b {
+    align-self: center;
+    font-size: 13px;
+    font-weight: 750;
+    letter-spacing: -0.3px;
+    color: var(--text);
+  }
+  .ring.warn b,
+  .v.warn {
+    color: var(--k-fps-low);
+  }
+  .ring .k {
+    font-size: 10.5px;
+    line-height: 13px;
+  }
+  .ring circle {
+    fill: none;
+    stroke-width: 3.5;
+  }
+  .ring .track {
+    stroke: color-mix(in srgb, var(--text) 14%, transparent);
+  }
+  .ring .arc {
+    stroke-linecap: round;
+  }
+  .fps,
+  .row {
+    animation: come 0.16s ease-out;
+  }
+  @keyframes come {
+    from {
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ring,
+    .fps,
+    .row {
+      animation: none;
+    }
   }
   .row {
     display: grid;
@@ -479,6 +648,9 @@
   }
   .aside {
     float: left;
+    max-width: 100px;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-weight: 600;
     color: var(--muted);
   }

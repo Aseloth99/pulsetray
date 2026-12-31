@@ -214,7 +214,7 @@ struct AppState {
     /// The gauge is hidden right now because a full-screen app is in front.
     hud_fs_hidden: AtomicBool,
     /// Where the gauge was dragged to; the sampler loop saves it to hud.json when it changes.
-    hud_pos: Mutex<Option<hud::Pos>>,
+    hud_pos: Mutex<Option<hud::Place>>,
     hud_pos_dirty: AtomicBool,
     /// Which alerts are on (Settings > Alerts; all off by default), pushed from the UI.
     alerts: Mutex<alerts::AlertConfig>,
@@ -1883,26 +1883,82 @@ fn get_hud(state: AppStateRef<'_>) -> hud::HudConfig {
     state.hud.lock().unwrap().clone()
 }
 
+/// A click on the gauge: small, or open again. The main window owns the settings and records it.
+#[tauri::command]
+fn hud_switch(app: AppHandle, state: AppStateRef<'_>, compact: bool) {
+    state.hud.lock().unwrap().compact = compact;
+    apply_hud(&app, &state);
+    let _ = app.emit_to("main", "hud-compact", compact);
+}
+
+/// The corner of the gauge that holds still when its size changes, (right, bottom): the page draws its card there, so
+/// that the card does not jump while the window follows.
+#[tauri::command]
+fn hud_corner(window: WebviewWindow, state: AppStateRef<'_>) -> (bool, bool) {
+    held_corner(&window, &state)
+}
+
+fn held_corner(w: &WebviewWindow, state: &AppState) -> (bool, bool) {
+    let Some(mut here) = hud_place(w, state) else { return (false, false) };
+    // a place from an older version's file knows no size, so no corner either: now it does
+    if let (0, Ok(size)) = (here.w, w.outer_size()) {
+        here = here.resized((size.width, size.height), &work_areas(w.app_handle()));
+        if let Some(kept) = state.hud_pos.lock().unwrap().as_mut().filter(|k| k.w == 0) {
+            *kept = here;
+        }
+    }
+    (here.right, here.bottom)
+}
+
+/// Where the gauge is: the kept place while the window still stands there, else (it was never moved) worked out anew.
+fn hud_place(w: &WebviewWindow, state: &AppState) -> Option<hud::Place> {
+    let (Ok(at), Ok(size)) = (w.outer_position(), w.outer_size()) else { return None };
+    let kept = *state.hud_pos.lock().unwrap();
+    Some(match kept {
+        Some(p) if (p.x, p.y) == (at.x, at.y) => p,
+        _ => hud::Place::new(hud::Pos { x: at.x, y: at.y }, (size.width, size.height), &work_areas(w.app_handle())),
+    })
+}
+
 /// The gauge page measures its card and reports it (logical pixels).
 #[tauri::command]
-fn set_hud_size(window: WebviewWindow, width: f64, height: f64) {
+fn set_hud_size(window: WebviewWindow, state: AppStateRef<'_>, width: f64, height: f64) {
     if window.label() != hud::LABEL || !(width > 0.0 && height > 0.0) {
         return;
     }
     let scale = window.scale_factor().unwrap_or(1.0);
     let want = PhysicalSize::new((width.ceil() * scale).round() as u32, (height.ceil() * scale).round() as u32);
-    let Ok(old) = window.inner_size() else { return };
-    if old == want {
+    if window.inner_size().is_ok_and(|old| old == want) {
         return;
     }
-    let _ = window.set_size(want);
-    // a gauge at the edge of the screen must not grow out of it (it is wider than in older versions, or has a new row)
-    if let Ok(at) = window.outer_position() {
-        let here = hud::Pos { x: at.x, y: at.y };
-        let fits = hud::kept_inside(here, (old.width, old.height), (want.width, want.height), &work_areas(window.app_handle()));
-        if fits != here {
-            let _ = window.set_position(PhysicalPosition::new(fits.x, fits.y));
+    // Its corner holds still, and a gauge at the edge of the screen does not grow out of it.
+    let Some(here) = hud_place(&window, &state) else { return };
+    let there = here.resized((want.width, want.height), &work_areas(window.app_handle()));
+    {
+        // (kept before the window moves: its `Moved` then finds the place it knows, and does not take it for a drag)
+        let mut kept = state.hud_pos.lock().unwrap();
+        if kept.is_some_and(|k| (k.x, k.y) == (here.x, here.y)) {
+            *kept = Some(there);
+            state.hud_pos_dirty.store(true, Ordering::Relaxed);
         }
+    }
+    put_hud(&window, there);
+}
+
+/// Place and size in one step: done one after the other, the card stood in the wrong place for a moment.
+fn put_hud(w: &WebviewWindow, to: hud::Place) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowPos};
+        let Ok(h) = w.hwnd() else { return };
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        let _ = unsafe { SetWindowPos(HWND(h.0), None, to.x, to.y, to.w as i32, to.h as i32, flags) };
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = w.set_size(PhysicalSize::new(to.w, to.h));
+        let _ = w.set_position(PhysicalPosition::new(to.x, to.y));
     }
 }
 
@@ -1918,12 +1974,17 @@ fn work_areas(app: &AppHandle) -> Vec<hud::Area> {
 fn apply_hud(app: &AppHandle, state: &AppState) {
     let cfg = state.hud.lock().unwrap().clone();
     let Some(w) = app.get_webview_window(hud::LABEL) else { return };
+    let shown = w.is_visible().unwrap_or(false);
+    let tell_corner = || app.emit_to(hud::LABEL, "hud-corner", held_corner(&w, state));
+    if shown {
+        let _ = tell_corner();
+    }
     let _ = app.emit_to(hud::LABEL, "hud-config", &cfg);
     let _ = w.set_ignore_cursor_events(cfg.locked);
     let want = cfg.on && !(cfg.hide_fullscreen && state.hud_fs_hidden.load(Ordering::Relaxed));
-    let shown = w.is_visible().unwrap_or(false);
     if want && !shown {
         place_hud(app, state, &w);
+        let _ = tell_corner();
         // Showing the gauge (its web view can take the keyboard focus) must not close the popup the switch was
         // clicked in: ignore the popup's blur for a moment and give it the focus back.
         let popup = app.get_webview_window("main").filter(|p| p.is_visible().unwrap_or(false));
@@ -1971,8 +2032,15 @@ fn follow_screen(app: &AppHandle, state: &AppState) {
 fn place_hud(app: &AppHandle, state: &AppState, w: &WebviewWindow) {
     let size = w.outer_size().map(|s| (s.width, s.height)).unwrap_or((200, 120));
     let areas = work_areas(app);
-    let saved = *state.hud_pos.lock().unwrap();
-    let pos = match saved {
+    // (the page may not have measured itself yet: the place is kept for the size the window has now, corner and all)
+    let saved = {
+        let mut kept = state.hud_pos.lock().unwrap();
+        if let Some(p) = kept.as_mut().filter(|p| p.w != 0 && (p.w, p.h) != size) {
+            *p = p.resized(size, &areas);
+        }
+        *kept
+    };
+    let pos = match saved.map(|p| p.pos()) {
         Some(p) if hud::on_screen(p, size, &areas) => p,
         _ => {
             let Ok(Some(mon)) = app.primary_monitor() else { return };
@@ -2347,6 +2415,8 @@ pub fn run() {
             set_tray_icon,
             set_hud,
             get_hud,
+            hud_switch,
+            hud_corner,
             set_hud_size,
             set_sensors,
             sensors_state,
@@ -2485,9 +2555,15 @@ pub fn run() {
                 let w = hud_window.clone();
                 hud_window.on_window_event(move |e| match e {
                     WindowEvent::Moved(pos) => {
-                        if w.is_visible().unwrap_or(false) {
-                            *st.hud_pos.lock().unwrap() = Some(hud::Pos { x: pos.x, y: pos.y });
+                        let known = st.hud_pos.lock().unwrap().is_some_and(|p| (p.x, p.y) == (pos.x, pos.y));
+                        if !known && w.is_visible().unwrap_or(false) {
+                            let Some(place) = hud_place(&w, &st) else { return };
+                            let before = st.hud_pos.lock().unwrap().replace(place);
                             st.hud_pos_dirty.store(true, Ordering::Relaxed);
+                            // the page draws at the corner that holds still
+                            if before.is_none_or(|b| (b.right, b.bottom) != (place.right, place.bottom)) {
+                                let _ = w.emit_to(hud::LABEL, "hud-corner", (place.right, place.bottom));
+                            }
                         }
                     }
                     // Alt+F4 on the gauge switches it off (the main window records that).

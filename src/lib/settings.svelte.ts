@@ -64,8 +64,8 @@ export interface Size {
   h: number;
 }
 
-import { cleanHudItems, type HudItem } from "./hudorder.ts";
-export { HUD_ITEMS, toggleHudItem, moveHudItem, type HudItem } from "./hudorder.ts";
+import { cleanHudItems, cleanRings, type HudItem } from "./hudorder.ts";
+export { HUD_ITEMS, HUD_RINGS, toggleHudItem, moveHudItem, type HudItem } from "./hudorder.ts";
 
 /** Desktop mini gauge (see hud.rs). Only the main window writes it; Rust gets it with `set_hud`. */
 export interface HudSettings {
@@ -76,6 +76,10 @@ export interface HudSettings {
   /** Clicks pass through to what is under the gauge (it can't be dragged then). */
   locked: boolean;
   hideFullscreen: boolean;
+  /** Small: rings with the percentages only (a click on the gauge switches it). */
+  compact: boolean;
+  /** The rings of the small gauge. */
+  rings: HudItem[];
 }
 
 /** See hud.rs MIN_OPACITY. Settings offers 50 ... 100 % in steps of 10; an older stored value snaps to the nearest step. */
@@ -87,6 +91,8 @@ const defaultHud = (): HudSettings => ({
   opacity: 0.9,
   locked: false,
   hideFullscreen: true,
+  compact: false,
+  rings: ["cpu", "ram", "gpu", "disk"],
 });
 
 function cleanHud(raw: unknown): HudSettings {
@@ -101,6 +107,8 @@ function cleanHud(raw: unknown): HudSettings {
     opacity: Number.isFinite(op) ? Math.min(1, Math.max(HUD_MIN_OPACITY, Math.round(op * 10) / 10)) : base.opacity,
     locked: r.locked === true,
     hideFullscreen: r.hideFullscreen !== false,
+    compact: r.compact === true,
+    rings: cleanRings(r.rings, base.rings),
   };
 }
 

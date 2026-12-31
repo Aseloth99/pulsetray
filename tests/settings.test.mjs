@@ -31,7 +31,7 @@ const CHANGED = {
   pingContinuous: true, pingTargets: ["nas.local"], sizes: { classic: { w: 500, h: 400 }, advanced: { w: 800, h: 700 } },
   tileSets: { classic: [...FIRST_DAY.tileSets.classic].reverse(), advanced: FIRST_DAY.tileSets.advanced.map((t) => ({ ...t, visible: !t.visible })) },
   details: { cpu: { hide: ["temp"], badge: null, charts: null } }, procTab: "mem", diskTab: "letters:C:", procGpu: null, historySecs: 900, trayIcon: "cpu",
-  hud: { on: true, items: ["gpu"], opacity: 0.6, locked: true, hideFullscreen: false },
+  hud: { on: true, items: ["gpu"], opacity: 0.6, locked: true, hideFullscreen: false, compact: true, rings: ["battery", "fps"] },
   alerts: { disk: true, diskPct: 95, memory: true, temp: true, gpuTemp: 90, health: true, hog: true, hogPct: 80 },
   diskMonitor: false, csvLog: true, keepHistory: false, csvEvery: 30, lhm: true, lhmPort: 9000, sensorOfferHidden: true, sensorMigrateHidden: true, sensorAwakeHidden: true,
 };
