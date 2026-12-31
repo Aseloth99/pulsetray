@@ -23,7 +23,25 @@ pub fn set_webview_visible<R: Runtime>(window: &WebviewWindow<R>, visible: bool)
 /// paste and the page's own shortcuts go on working. (A debug build keeps the keys. They are said to the builder: a
 /// WebView2 that has begun its first page takes this setting only with the next one.)
 fn builder<'a, R: Runtime>(app: &'a AppHandle<R>, cfg: &WindowConfig) -> tauri::Result<WebviewWindowBuilder<'a, R, AppHandle<R>>> {
-    Ok(WebviewWindowBuilder::from_config(app, cfg)?.browser_accelerator_keys(cfg!(debug_assertions)))
+    let b = WebviewWindowBuilder::from_config(app, cfg)?.browser_accelerator_keys(cfg!(debug_assertions));
+    if cfg.label != MAIN {
+        return Ok(b);
+    }
+    // (on a small or strongly magnified screen the window's own buttons would lie outside of it)
+    let b = b.prevent_overflow();
+    let Some((width, height)) = app.primary_monitor().ok().flatten().and_then(|m| {
+        let room = m.work_area().size.to_logical::<f64>(m.scale_factor());
+        smallest(cfg, room.width, room.height)
+    }) else {
+        return Ok(b);
+    };
+    Ok(b.min_inner_size(width, height))
+}
+
+/// The smallest size a window may have where there is less room than its own smallest size; none = its own is fine.
+fn smallest(cfg: &WindowConfig, width: f64, height: f64) -> Option<(f64, f64)> {
+    let (w, h) = (cfg.min_width?, cfg.min_height?);
+    (width > 0.0 && height > 0.0 && (w > width || h > height)).then(|| (w.min(width), h.min(height)))
 }
 
 /// Makes a window of tauri.conf.json; a see-through one stays it (`clear`).
@@ -138,5 +156,20 @@ pub fn quit_app<R: Runtime>(app: AppHandle<R>) {
     match shell(&app) {
         Some(s) => s.quit(&app),
         None => app.exit(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WindowConfig, smallest};
+
+    #[test]
+    fn a_window_is_never_forced_to_be_larger_than_the_screen() {
+        let cfg = WindowConfig { min_width: Some(900.0), min_height: Some(600.0), ..Default::default() };
+        assert_eq!(smallest(&cfg, 1024.0, 720.0), None);
+        assert_eq!(smallest(&cfg, 911.0, 485.0), Some((900.0, 485.0)), "1366 x 768 at 150 %");
+        assert_eq!(smallest(&cfg, 800.0, 560.0), Some((800.0, 560.0)));
+        assert_eq!(smallest(&cfg, 0.0, 0.0), None, "a screen that says nothing about itself");
+        assert_eq!(smallest(&WindowConfig::default(), 100.0, 100.0), None);
     }
 }

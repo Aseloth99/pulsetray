@@ -74,6 +74,10 @@ const DEFAULT_H: u32 = 744;
 /// Ignore a tray click that arrives right after a blur-hide, otherwise
 /// clicking the tray icon while the popup is open would hide and instantly re-show it.
 const REOPEN_GUARD_MS: u64 = 250;
+/// A popup that was opened less than this ago does not close because the focus went elsewhere: the taskbar the icon was
+/// clicked on (Windows' own or another program's) or whatever stood in front may take it back once more. That was over
+/// before the popup was revealed, so it looked as if it had never opened (see `opening`).
+const OPENING_MS: u64 = 450;
 /// A freshly shown popup stays invisible (cloaked) while its page re-measures the tiles, so it never visibly changes
 /// size right after it appears. If the page doesn't report back in this time it is revealed anyway.
 const SETTLE_MAX: Duration = Duration::from_millis(250);
@@ -112,6 +116,10 @@ struct AppState {
     latest: Mutex<Metrics>,
     hardware: Mutex<Option<Hardware>>,
     last_blur_hide: AtomicU64,
+    /// When the popup was opened last (ms since epoch); 0 = not yet.
+    opened_at: AtomicU64,
+    /// A mouse button was still down then (the click that opened it).
+    opened_pressed: AtomicBool,
     /// The popup was shown cloaked while its page re-measures the layout: this show's token (ms) until `popup_settled`
     /// (or `SETTLE_MAX`) reveals it; 0 = nothing pending.
     revealing: AtomicU64,
@@ -1461,6 +1469,8 @@ fn show_popup(app: &AppHandle, anchor: Option<(f64, f64)>) {
         state.revealing.store(0, Ordering::SeqCst);
         set_cloak(&w, false);
     }
+    state.opened_pressed.store(button_pressed(), Ordering::SeqCst);
+    state.opened_at.store(now_ms(), Ordering::SeqCst);
     let _ = w.show();
     let _ = w.set_focus();
     // The location switch may have changed while the popup was closed (its Wi-Fi tile offers Windows' settings for it):
@@ -1520,17 +1530,109 @@ fn popup_settled(app: AppHandle, state: AppStateRef<'_>) {
     }
 }
 
+/// What a click on the icon does.
+#[derive(Debug, PartialEq)]
+enum Toggle {
+    Open,
+    Close,
+    /// The popup stays as it is.
+    Nothing,
+}
+
+/// `opened` / `blurred`: how long ago (ms) the popup was opened / closed by losing the focus. `double`: Windows' double-click
+/// time. The second click of a double click (or of an impatient hand) belongs to the first one: it used to close the popup
+/// that had just been opened and was not even revealed yet.
+fn toggle_for(visible: bool, opened: u64, blurred: u64, double: u64) -> Toggle {
+    match visible {
+        true if opened < double => Toggle::Nothing,
+        true => Toggle::Close,
+        false if blurred < REOPEN_GUARD_MS => Toggle::Nothing,
+        false => Toggle::Open,
+    }
+}
+
+fn double_click_ms() -> u64 {
+    #[cfg(windows)]
+    return unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64;
+    #[cfg(not(windows))]
+    500
+}
+
 fn toggle_popup(app: &AppHandle, anchor: Option<(f64, f64)>) {
     let Some(w) = app.get_webview_window("main") else { return };
-    if w.is_visible().unwrap_or(false) {
-        let _ = w.hide();
-        return;
-    }
     let state = app.state::<Arc<AppState>>();
-    if now_ms().saturating_sub(state.last_blur_hide.load(Ordering::Relaxed)) < REOPEN_GUARD_MS {
+    let ago = |t: &AtomicU64| now_ms().saturating_sub(t.load(Ordering::SeqCst));
+    match toggle_for(w.is_visible().unwrap_or(false), ago(&state.opened_at), ago(&state.last_blur_hide), double_click_ms()) {
+        Toggle::Nothing => {}
+        Toggle::Close => {
+            let _ = w.hide();
+        }
+        Toggle::Open => {
+            show_popup(app, anchor);
+        }
+    }
+}
+
+/// The popup lost the focus. True: it was opened a moment ago and nobody clicked elsewhere, so it stays, and asks for the
+/// focus once more when things have settled (it closes when it loses the focus, so it has to have it).
+fn opening(app: &AppHandle, state: &AppState) -> bool {
+    let token = state.opened_at.load(Ordering::SeqCst);
+    let since = now_ms().saturating_sub(token);
+    if since >= OPENING_MS || (button_pressed() && !state.opened_pressed.load(Ordering::SeqCst)) {
+        return false;
+    }
+    note_blur(app, since);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(OPENING_MS - since));
+        let Some(w) = app.get_webview_window("main") else { return };
+        let same = app.state::<Arc<AppState>>().opened_at.load(Ordering::SeqCst) == token;
+        if same && w.is_visible().unwrap_or(false) {
+            let _ = w.set_focus();
+        }
+    });
+    true
+}
+
+/// Which program took the focus from a popup that had just been opened (PulseTray's own log on this PC, the first few times).
+fn note_blur(app: &AppHandle, since: u64) {
+    static TIMES: AtomicU32 = AtomicU32::new(0);
+    if TIMES.fetch_add(1, Ordering::Relaxed) >= 10 {
         return;
     }
-    show_popup(app, anchor);
+    let app = app.clone();
+    // (a moment later: the next window is not in front yet while this one is told)
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(15));
+        let who = front_program().unwrap_or_else(|| "?".into());
+        if let Ok(dir) = app.path().app_data_dir() {
+            app_kit::log::tagged(&dir, "popup", &format!("the focus went to {who} {since} ms after opening; the popup stays"));
+        }
+    });
+}
+
+/// The file name of the program whose window is in front.
+fn front_program() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+        procs::list_now()?.into_iter().find(|p| p.0 == pid).map(|p| p.3)
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// Is a mouse button held down right now? (A click elsewhere takes the focus while the button goes down.)
+fn button_pressed() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
+        [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
+    }
+    #[cfg(not(windows))]
+    false
 }
 
 // ------------------------------------------------------------------ right-click menu
@@ -2210,6 +2312,8 @@ pub fn run() {
                 latest: Mutex::new(Metrics::default()),
                 hardware: Mutex::new(None),
                 last_blur_hide: AtomicU64::new(0),
+                opened_at: AtomicU64::new(0),
+                opened_pressed: AtomicBool::new(false),
                 revealing: AtomicU64::new(0),
                 blur_guard_until: AtomicU64::new(0),
                 popup_width: AtomicU32::new(DEFAULT_W),
@@ -2287,7 +2391,7 @@ pub fn run() {
                         if now_ms() < st.blur_guard_until.load(Ordering::Relaxed) {
                             return;
                         }
-                        if w.is_visible().unwrap_or(false) {
+                        if w.is_visible().unwrap_or(false) && !opening(w.app_handle(), &st) {
                             st.last_blur_hide.store(now_ms(), Ordering::Relaxed);
                             let _ = w.hide();
                         }
@@ -2699,6 +2803,19 @@ mod tests {
         assert_eq!(click_anchor(&icon, (900.0, 30.0), false), (900.0, 30.0), "a bar at the top");
         assert_eq!(click_anchor(&icon, (900.0, 30.0), true), (2230.0, 1409.0), "with the keyboard the pointer is anywhere");
         assert_eq!(click_anchor(&rect(0.0, 0.0, 0, 0), (900.0, 1400.0), false), (900.0, 1400.0));
+    }
+
+    #[test]
+    fn a_second_click_does_not_close_what_the_first_one_opened() {
+        use Toggle::*;
+        const LONG_AGO: u64 = 60_000;
+        assert_eq!(toggle_for(false, LONG_AGO, LONG_AGO, 500), Open);
+        assert_eq!(toggle_for(true, 120, LONG_AGO, 500), Nothing, "a double click");
+        assert_eq!(toggle_for(true, 499, LONG_AGO, 500), Nothing, "an impatient hand");
+        assert_eq!(toggle_for(true, 500, LONG_AGO, 500), Close);
+        assert_eq!(toggle_for(true, LONG_AGO, LONG_AGO, 500), Close);
+        assert_eq!(toggle_for(false, LONG_AGO, 100, 500), Nothing, "the press took the focus and closed it already");
+        assert_eq!(toggle_for(false, 700, 300, 500), Open);
     }
 
     #[test]
