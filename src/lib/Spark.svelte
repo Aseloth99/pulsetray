@@ -411,9 +411,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* No half-cut values ("1 dk 39 s…", "tepe 322,3 M…"): what has no room leaves whole. "How long ago" goes first (it
-     wraps below the clipped line), then the average (it wraps above it: the last line is the one that shows); the
-     peak always stays. */
+  /* No half-cut values ("1 dk 39 s…", "tepe 322,3 M…"): what has no room leaves whole, by wrapping below the one line
+     that shows. "How long ago" goes first, then the average; the peak always stays. The peak has to be on the FIRST
+     line (hence the reversed row, the peak first): the header lines its parts up by their first lines, so a hidden
+     average above the peak pushed the peak down onto the chart. */
   .read.wrap {
     display: flex;
     flex-wrap: wrap;
@@ -423,12 +424,13 @@
   }
   .read.wrap .main {
     display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    align-content: flex-end;
+    flex-flow: row-reverse wrap;
     height: 1.3em;
     max-width: 100%;
     overflow: hidden;
+  }
+  .read.wrap .avg {
+    order: 1;
   }
   .read.wrap .top {
     max-width: 100%;

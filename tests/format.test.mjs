@@ -125,9 +125,11 @@ test("the chart header shows the average before the peak, in both languages", ()
 test("a narrow chart header drops whole values, never half of one: the peak stays", () => {
   const spark = read("src/lib/Spark.svelte");
   const main = spark.match(/\.read\.wrap \.main \{([^}]*)\}/)?.[1] ?? "";
-  // the average and the peak wrap, and the last line (the peak) is the one the clipped row shows
-  assert.match(main, /flex-wrap: wrap;/);
-  assert.match(main, /align-content: flex-end;/);
+  // the average wraps BELOW the peak and is clipped there. Above it, as before 1.4.5, the header still lined its parts
+  // up by the hidden average, and the peak slipped down onto the chart
+  assert.match(main, /flex-flow: row-reverse wrap;/);
+  assert.doesNotMatch(main, /align-content/);
+  assert.match(spark, /\.read\.wrap \.avg \{\s*order: 1;/);
   assert.match(main, /height: 1\.3em;/);
   assert.match(spark, /<span class="avg">[\s\S]*?\{SEP\}<\/span>\{\/if\}<span class="top"/, "each value a box of its own");
   // a plain space at the edge of such a box is dropped ("tepe %100· 3 dk")
