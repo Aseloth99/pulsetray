@@ -1244,6 +1244,7 @@ mod tests {
     #[test]
     #[ignore = "opens a window"]
     fn chooser() {
+        app_kit::libraries::from_windows_only(); // as in main
         let out = std::env::var("SECICI_SONUC").expect("only through pt_secici.sh");
         let folder = std::env::var("SECICI_KLASOR").is_ok();
         std::fs::write(out, format!("{:?}", win::choose(0, folder, "Deneme", windows_own_chooser))).unwrap();
