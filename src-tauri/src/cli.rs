@@ -58,7 +58,7 @@ changed.",
                     format!("{PROGRAM} --cli snapshot --interval 1 --top 10 --result C:\\Temp\\pc.json"),
                 ],
                 result: "Fields: time, interval_s, cpu (with limit {percent, flags, reasons}, limit_reasons, \
-limit_source, limiters), memory, gpus (with limit_reasons, limit_source), npus, disks {read_bytes_per_s, write_bytes_per_s, active_percent, volumes, drives (with \
+limit_source, limiters), memory, gpus (with limit_reasons, limit_source, asleep), gpus_disabled, npus, disks {read_bytes_per_s, write_bytes_per_s, active_percent, volumes, drives (with \
 temperature_c, thermal_throttle)}, network {down_bytes_per_s, up_bytes_per_s, adapter, wifi (with \
 location_permission_needed)}, battery, system, top_processes {cpu, ram, disk, gpu, npu}. Unknown values are null.",
                 ..Command::new(
@@ -162,7 +162,9 @@ and Intel (Level Zero Sysman); power, current, thermal, voltage, hwThermal, \
 hwSlowdown, powerBrake, dependency; [] = nothing limits it; null = the driver doesn't say. An Intel card's \
 limit_source off (limit_reasons null): Level Zero is switched off on this PC because its first call once never came \
 back (PulseTray crashed in it); the file levelzero.off in PulseTray's data folder (%APPDATA%\\com.pulsetray.app) \
-says so, and deleting it lets PulseTray try again.",
+says so, and deleting it lets PulseTray try again. gpus[].asleep: Windows cut the card's power because nothing uses \
+it (a laptop's second card); its sensors are null then, and PulseTray does not wake it. gpus_disabled: the names of \
+cards that are in the PC but switched off in Windows (Device Manager).",
             "A drive's thermal_throttle (NVMe) says whether it slowed itself down because of heat since PulseTray's \
 previous health read: heavy, light or none. It needs two reads to compare: drive health is read at most every 30 s \
 and two reads more than 75 s apart are not compared, so a snapshot, the first 30 s of a watch and a watch slower \
@@ -472,6 +474,7 @@ fn sample_fields(m: &Metrics, hw: Option<&Hardware>, top: usize) -> Fields {
         .with("cpu", cpu_json(m))
         .with("memory", memory_json(m))
         .with("gpus", m.gpus.iter().map(gpu_json).collect::<Vec<_>>())
+        .with("gpus_disabled", m.gpus_off.clone())
         .with("npus", m.npus.iter().map(npu_json).collect::<Vec<_>>())
         .with("disks", disks_json(m, hw))
         .with("network", network_json(m))
@@ -549,6 +552,7 @@ fn gpu_json(g: &crate::metrics::GpuNow) -> Value {
         "dedicated_total_bytes": g.vram_total,
         "shared_used_bytes": g.shared_used,
         "shared_total_bytes": g.shared_total,
+        "asleep": g.asleep,
         "temperature_c": opt1(s.temp_c),
         "core_clock_mhz": s.core_mhz,
         "memory_clock_mhz": s.mem_mhz,
@@ -989,8 +993,9 @@ mod tests {
             ..Default::default()
         };
         let f = sample_fields(&fake(), Some(&hw), 2);
-        assert_eq!(f.keys(), ["cpu", "memory", "gpus", "npus", "disks", "network", "battery", "system", "top_processes"]);
+        assert_eq!(f.keys(), ["cpu", "memory", "gpus", "gpus_disabled", "npus", "disks", "network", "battery", "system", "top_processes"]);
         let v = f.into_value();
+        assert_eq!((&v["gpus"][0]["asleep"], &v["gpus_disabled"]), (&json!(false), &json!([])));
         assert_eq!(v["cpu"]["usage_percent"], 12.3);
         assert_eq!(v["cpu"]["per_processor_percent"], json!([10.0, 20.1, null, 0.0]));
         assert_eq!(v["cpu"]["temperature_c"], 55.6);

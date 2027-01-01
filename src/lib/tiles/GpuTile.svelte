@@ -36,6 +36,9 @@
   }
 
 
+  /** A card's name in a narrow row: "RTX 5050" says it all. */
+  const cardName = (name: string) => shortName(name).replace(/^GeForce (?=[RG]TX)/, "").replace(/ (Laptop|Mobile) GPU$/, "");
+
   const show = (row: string) => settings.shown("gpu", row);
   const badgeKind = $derived(caps.badge("gpu"));
   // Values Windows does not give here can come from sensor support: a small offer where one is missing (sensors.ts).
@@ -57,6 +60,7 @@
     const s = g.sensors;
     const k = gpuBadgeShows(badgeKind, s);
     if (k === "none") return { hot: false };
+    if (g.asleep) return { text: tr("gpuAsleep"), hot: false };
     if (k === "power") return { text: wattsNum(s.powerW as number), hot: false };
     if (k === "vram") {
       const mm = mem(g);
@@ -89,6 +93,13 @@
   };
 </script>
 
+<!-- cards that are in the PC but switched off in Windows: nothing else tells of them -->
+{#snippet switchedOff()}
+  {#each m.gpusOff ?? [] as name, i (i)}
+    <div class="off" use:tip={tr("gpuDisabledTip").replace("{name}", name)}><span>{cardName(name)}</span><b>{tr("gpuDisabled")}</b></div>
+  {/each}
+{/snippet}
+
 {#if gpu}
   {@const s = gpu.sensors}
   {@const mm = mem(gpu)}
@@ -96,6 +107,7 @@
   {@const b = badgeOf(gpu)}
   {@const shows = gpuBadgeShows(badgeKind, s)}
   {@const lim = limitOf(gpu)}
+  {@const word = gpu.asleep ? tr("gpuAsleep") : undefined}
   <Tile
     title={tr("gpu")}
     icon="gpu"
@@ -118,9 +130,9 @@
     {#if adv}
       {#if show("model")}<p class="model" use:tip={gpu.name}>{gpu.name}</p>{/if}
       <div class="split">
-        <div class="vis"><Donut value={gpu.usage} color="var(--gpu)" size={96} /></div>
+        <div class="vis" use:tip={word ? tr("gpuAsleepTip") : ""}><Donut value={gpu.usage} text={word} color="var(--gpu)" size={96} /></div>
         <div class="kv">
-          {#if show("usage") && !inBadge("gpu", shows, "usage")}<Kv label={tr("usage")} value={pc(gpu.usage)} />{/if}
+          {#if show("usage") && !inBadge("gpu", shows, "usage")}<Kv label={tr("usage")} value={word ?? pc(gpu.usage)} title={word && tr("gpuAsleepTip")} />{/if}
           {#if s.tempC != null && show("temp") && !inBadge("gpu", shows, "temp")}<Kv label={tr("temperature")} value={celsius(s.tempC)} />{/if}
           {#if s.powerW != null && show("power") && !inBadge("gpu", shows, "power", gpuPowerSaysMore(s))}
             <Kv label={tr("power")} value={s.powerLimitW ? `${s.powerW.toFixed(0)} / ${s.powerLimitW.toFixed(0)} W` : `${s.powerW.toFixed(0)} W`} />
@@ -151,9 +163,10 @@
           {/if}
         </div>
       {/if}
+      {@render switchedOff()}
       {#if offer}<SensorOffer kind={offer} />{/if}
     {:else}
-      <div class="center"><Donut value={gpu.usage} color="var(--gpu)" size={72} /></div>
+      <div class="center" use:tip={word ? tr("gpuAsleepTip") : ""}><Donut value={gpu.usage} text={word} color="var(--gpu)" size={72} /></div>
       <Spark data={store.series[`gpu.${gpu.luid}.usage`] ?? []} times={store.times} color="var(--gpu)" max={100} fmt={pc} height={22} who="gpu" />
       <p class="sub c" use:tip={gpu.name}>{shortName(gpu.name)}</p>
       <div class="memrow">
@@ -163,6 +176,7 @@
         </div>
         <Bar value={pct(mm.used, mm.total)} color="var(--gpu)" height={8} />
       </div>
+      {@render switchedOff()}
     {/if}
   </Tile>
 {/if}
@@ -211,5 +225,20 @@
   }
   .nowrap {
     white-space: nowrap;
+  }
+  .off {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .off span {
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .off b {
+    font-weight: 600;
   }
 </style>

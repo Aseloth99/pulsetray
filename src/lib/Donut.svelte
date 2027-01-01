@@ -7,7 +7,15 @@
     color,
     size = 84,
     label,
-  }: { value: number; color: string; size?: number; label?: string } = $props();
+    text,
+  }: {
+    value: number;
+    color: string;
+    size?: number;
+    label?: string;
+    /** A word in place of the number (a card that is asleep has no load to speak of). */
+    text?: string;
+  } = $props();
 
   const stroke = 9;
   const r = $derived((size - stroke) / 2 - 6);
@@ -33,10 +41,14 @@
     />
   </svg>
   <div class="center">
-    <!-- the percent sign leads in Turkish ("%41"), follows in English ("41%") -->
-    <b style="font-size:{fs}px"
-      >{#if settings.lang === "tr"}<small class="lead">%</small>{/if}{Math.round(shown.current)}{#if settings.lang !== "tr"}<small>%</small>{/if}</b
-    >
+    {#if text}
+      <b class="word" style="font-size:{Math.max(10, Math.round(size * 0.135))}px">{text}</b>
+    {:else}
+      <!-- the percent sign leads in Turkish ("%41"), follows in English ("41%") -->
+      <b style="font-size:{fs}px"
+        >{#if settings.lang === "tr"}<small class="lead">%</small>{/if}{Math.round(shown.current)}{#if settings.lang !== "tr"}<small>%</small>{/if}</b
+      >
+    {/if}
     {#if label}<span>{label}</span>{/if}
   </div>
 </div>
@@ -70,6 +82,9 @@
   }
   b {
     font-weight: 650;
+  }
+  .word {
+    color: var(--muted);
   }
   small {
     font-size: 10px;

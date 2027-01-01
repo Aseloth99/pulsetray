@@ -119,18 +119,85 @@ pub fn npus() -> Vec<NpuStatic> {
 /// The present devices of one device class that carry an adapter LUID (DEVPKEY_GPU_LUID), as (counters' LUID name,
 /// device name). NPUs for the app; display adapters for the test that checks the reading against DXGI.
 fn adapters_of_class(class: &windows::core::GUID) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    // Without the LUID its counters can't be found: nothing to show.
+    for d in devices_of_class(class) {
+        let Some(luid) = d.luid else { continue };
+        if !out.iter().any(|(l, _)| *l == luid) {
+            out.push((luid, if d.name.is_empty() { "NPU".to_string() } else { d.name }));
+        }
+    }
+    out
+}
+
+/// The graphics cards that are in the PC but switched off in Windows (Device Manager: "This device is disabled"). DXGI
+/// and the counters know nothing of them, so without this a laptop whose second card was switched off looked as if it had
+/// only one. Cards on the PCI bus only: a virtual display driver that is switched off is no card.
+pub fn disabled_gpus() -> Vec<String> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::GUID_DEVCLASS_DISPLAY;
+    devices_of_class(&GUID_DEVCLASS_DISPLAY).into_iter().filter(is_disabled_card).map(|d| d.name).collect()
+}
+
+/// The graphics cards with their place in Windows' device tree: what `asleep` is asked with. Listed again with the cards
+/// (a card's LUID is new after its driver started anew).
+pub fn gpu_devices() -> Vec<(String, u32)> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::GUID_DEVCLASS_DISPLAY;
+    devices_of_class(&GUID_DEVCLASS_DISPLAY).into_iter().filter_map(|d| Some((d.luid?, d.inst))).collect()
+}
+
+/// Has Windows cut this device's power (D3)? The device list knows it: the card itself is not asked, which would wake it.
+pub fn asleep(inst: u32) -> bool {
+    use windows::core::GUID;
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CR_SUCCESS};
+    use windows::Win32::Devices::Properties::DEVPROPTYPE;
+    use windows::Win32::Foundation::DEVPROPKEY;
+    // DEVPKEY_Device_PowerData (devpkey.h; not in the windows crate): a CM_POWER_DATA.
+    const POWER_DATA: DEVPROPKEY = DEVPROPKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 32 };
+    let (mut kind, mut buf, mut size) = (DEVPROPTYPE::default(), [0u8; 128], 128u32);
+    let r = unsafe { CM_Get_DevNode_PropertyW(inst, &POWER_DATA, &mut kind, Some(buf.as_mut_ptr()), &mut size, 0) };
+    r == CR_SUCCESS && power_state(&buf[..(size as usize).min(buf.len())]) == Some(4)
+}
+
+/// `PD_MostRecentPowerState` of a CM_POWER_DATA: 1 = D0 (awake) ... 4 = D3 (no power); it follows the structure's size.
+fn power_state(data: &[u8]) -> Option<i32> {
+    data.get(4..8).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|s| (1..=4).contains(s))
+}
+
+fn is_disabled_card(d: &Device) -> bool {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_PROB_DISABLED, CM_PROB_HARDWARE_DISABLED};
+    let off = d.problem == CM_PROB_DISABLED.0 || d.problem == CM_PROB_HARDWARE_DISABLED.0;
+    off && d.bus.eq_ignore_ascii_case("PCI") && !d.name.is_empty()
+}
+
+/// A present device as Windows' device list knows it.
+#[derive(Debug, Default, Clone)]
+struct Device {
+    name: String,
+    /// The counters' name of its adapter LUID; only devices with a running graphics driver have one.
+    luid: Option<String>,
+    /// Who found it: "PCI", "ROOT" (made by a driver package, no hardware behind it), "USB"...
+    bus: String,
+    /// Device Manager's error code; 0 = it works.
+    problem: u32,
+    /// Its place in the device tree (a DEVINST).
+    inst: u32,
+}
+
+fn devices_of_class(class: &windows::core::GUID) -> Vec<Device> {
     use windows::core::GUID;
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
-        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDevicePropertyW,
-        DIGCF_PRESENT, SP_DEVINFO_DATA,
+        CM_Get_DevNode_Status, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+        SetupDiGetDevicePropertyW, CM_DEVNODE_STATUS_FLAGS, CM_PROB, CR_SUCCESS, DIGCF_PRESENT, DN_HAS_PROBLEM, SP_DEVINFO_DATA,
     };
-    use windows::Win32::Devices::Properties::{DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName, DEVPROPTYPE};
+    use windows::Win32::Devices::Properties::{
+        DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_EnumeratorName, DEVPKEY_Device_FriendlyName, DEVPROPTYPE,
+    };
     use windows::Win32::Foundation::DEVPROPKEY;
     // DEVPKEY_GPU_LUID (devpkey.h; not in the windows crate).
     const DEVPKEY_GPU_LUID: DEVPROPKEY =
         DEVPROPKEY { fmtid: GUID::from_u128(0x60b193cb_5276_4d0f_96fc_f173abad3ec6), pid: 2 };
 
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut out = Vec::new();
     unsafe {
         let Ok(set) = SetupDiGetClassDevsW(Some(class), windows::core::PCWSTR::null(), None, DIGCF_PRESENT) else {
             return out;
@@ -150,17 +217,16 @@ fn adapters_of_class(class: &windows::core::GUID) -> Vec<(String, String)> {
                 break;
             }
             i += 1;
-            // Without the LUID its counters can't be found: nothing to show.
-            let Some(luid) = prop(&data, &DEVPKEY_GPU_LUID).and_then(|b| luid_from_bytes(&b)) else { continue };
-            if out.iter().any(|(l, _)| *l == luid) {
-                continue;
-            }
-            let name = [&DEVPKEY_Device_FriendlyName, &DEVPKEY_Device_DeviceDesc]
-                .into_iter()
-                .filter_map(|k| prop(&data, k).map(|b| utf16_text(&b)))
-                .find(|s| !s.is_empty())
-                .unwrap_or_else(|| "NPU".to_string());
-            out.push((luid, name));
+            let text = |k: &DEVPROPKEY| prop(&data, k).map(|b| utf16_text(&b)).filter(|s| !s.is_empty());
+            let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS::default(), CM_PROB::default());
+            let asked = CM_Get_DevNode_Status(&mut status, &mut problem, data.DevInst, 0);
+            out.push(Device {
+                name: text(&DEVPKEY_Device_FriendlyName).or_else(|| text(&DEVPKEY_Device_DeviceDesc)).unwrap_or_default(),
+                luid: prop(&data, &DEVPKEY_GPU_LUID).and_then(|b| luid_from_bytes(&b)),
+                bus: text(&DEVPKEY_Device_EnumeratorName).unwrap_or_default(),
+                problem: if asked == CR_SUCCESS && status.contains(DN_HAS_PROBLEM) { problem.0 } else { 0 },
+                inst: data.DevInst,
+            });
         }
         let _ = SetupDiDestroyDeviceInfoList(set);
     }
@@ -517,6 +583,68 @@ DXGI: {known:?}");
             println!("sizes: {sizes:?}");
             assert!(sizes.iter().flatten().any(|&(d, s)| d > 0 || s > 0), "no adapter reported its memory");
         }
+    }
+
+    #[test]
+    fn only_a_real_card_that_was_switched_off_counts_as_disabled() {
+        let d = |bus: &str, problem: u32| Device { name: "NVIDIA GeForce RTX 4060".into(), bus: bus.into(), problem, luid: None, inst: 0 };
+        assert!(is_disabled_card(&d("PCI", 22)), "switched off in Device Manager");
+        assert!(is_disabled_card(&d("PCI", 29)), "switched off by the firmware");
+        assert!(!is_disabled_card(&d("PCI", 0)), "it works");
+        assert!(!is_disabled_card(&d("PCI", 43)), "a fault is not a switch");
+        assert!(!is_disabled_card(&d("ROOT", 22)), "a virtual display driver");
+        assert!(!is_disabled_card(&Device { name: String::new(), ..d("PCI", 22) }), "nothing to call it");
+    }
+
+    #[test]
+    fn live_device_problems_are_the_ones_windows_reports() {
+        // Read-only: the codes of this PC's graphics, sound and network devices next to WMI's (Device Manager's).
+        use windows::core::GUID;
+        use windows::Win32::Devices::DeviceAndDriverInstallation::{GUID_DEVCLASS_DISPLAY, GUID_DEVCLASS_MEDIA, GUID_DEVCLASS_NET};
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Pnp {
+            name: Option<String>,
+            config_manager_error_code: Option<u32>,
+        }
+        let Ok(wmi) = WMIConnection::new() else { return };
+        let of = |class: &GUID| -> Vec<(String, u32)> {
+            let q = format!("SELECT Name, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE Present = TRUE AND ClassGuid = '{{{class:?}}}'");
+            let mut v: Vec<_> = wmi
+                .raw_query::<Pnp>(&q)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|p| Some((p.name?.trim().to_string(), p.config_manager_error_code.unwrap_or(0))))
+                .collect();
+            v.sort();
+            v
+        };
+        let mut seen = 0;
+        for class in [GUID_DEVCLASS_DISPLAY, GUID_DEVCLASS_MEDIA, GUID_DEVCLASS_NET] {
+            let mut ours: Vec<_> = devices_of_class(&class).into_iter().map(|d| (d.name, d.problem)).collect();
+            ours.sort();
+            println!("{ours:?}");
+            seen += ours.len();
+            assert_eq!(ours, of(&class));
+        }
+        assert!(seen > 0, "no device at all");
+        println!("switched off: {:?}", disabled_gpus());
+    }
+
+    #[test]
+    fn a_cards_power_state_is_read_from_windows_structure() {
+        let data = |state: i32| [56i32.to_le_bytes(), state.to_le_bytes(), 0i32.to_le_bytes()].concat();
+        assert_eq!((power_state(&data(1)), power_state(&data(4))), (Some(1), Some(4)));
+        assert_eq!((power_state(&data(0)), power_state(&data(9)), power_state(&[56, 0, 0])), (None, None, None), "not said");
+        // this PC's cards (read only): every one DXGI lists has its place in the device tree, and one that drives a screen is awake
+        let places = gpu_devices();
+        let cards = dxgi_gpus();
+        for g in &cards {
+            let inst = places.iter().find(|(l, _)| *l == g.luid || g.alias_luids.contains(l)).map(|p| p.1);
+            println!("{} {inst:?} asleep: {:?}", g.name, inst.map(asleep));
+        }
+        assert!(cards.is_empty() || places.iter().any(|(_, i)| !asleep(*i)), "{places:?}");
+        assert!(!asleep(0), "no such device");
     }
 
     #[test]

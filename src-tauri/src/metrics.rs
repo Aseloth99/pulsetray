@@ -48,6 +48,8 @@ pub struct GpuNow {
     pub vram_total: u64,
     pub shared_used: u64,
     pub shared_total: u64,
+    /// Windows cut its power because nothing uses it (a laptop's second card): no reading is missing, there is none.
+    pub asleep: bool,
     /// Clocks / temperature / fan / power, whatever the driver reports.
     pub sensors: GpuSensors,
 }
@@ -174,6 +176,8 @@ pub struct Metrics {
     /// `gpus` is an old reading (nothing asked for the GPUs lately): the charts leave it out.
     #[serde(skip)]
     pub gpus_stale: bool,
+    /// Graphics cards that are in the PC but switched off in Windows (hardware.rs `disabled_gpus`), by name.
+    pub gpus_off: Vec<String>,
     /// The NPUs (empty on a PC without one: the NPU tile is not shown then).
     pub npus: Vec<NpuNow>,
     pub battery: Battery,
@@ -301,6 +305,10 @@ pub struct Sampler {
     disks: Disks,
     pdh: Option<Pdh>,
     gpus: Vec<GpuStatic>,
+    /// Cards that are switched off in Windows; asked again together with `gpus`.
+    gpus_off: Vec<String>,
+    /// The cards' places in the device tree by LUID (see `hardware::asleep`).
+    gpu_devices: Vec<(String, u32)>,
     /// NPUs ("Neural processors"); listed again together with the GPUs (see `gpu_list_stale`).
     npus: Vec<NpuStatic>,
     usage: UsageStore,
@@ -515,12 +523,13 @@ const GPU_RELIST_MIN: Duration = Duration::from_secs(30);
 const GPU_RELIST_MAX: Duration = Duration::from_secs(600);
 
 /// Read the adapter list from DXGI again (see `gpu_list_stale`): the new list (None if it is the same, or empty
-/// because the driver is still coming up) and how long to wait before the next re-read.
-fn relist_gpus(current: &[GpuStatic], wait: Duration) -> (Option<Vec<GpuStatic>>, Duration) {
+/// because the driver is still coming up; `off`: a card was switched off, so an empty list is the truth) and how long to
+/// wait before the next re-read.
+fn relist_gpus(current: &[GpuStatic], wait: Duration, off: bool) -> (Option<Vec<GpuStatic>>, Duration) {
     let fresh = hardware::dxgi_gpus();
     let same = fresh.iter().map(|g| &g.luid).eq(current.iter().map(|g| &g.luid));
     let wait = if same { (wait * 2).min(GPU_RELIST_MAX) } else { GPU_RELIST_MIN };
-    (if same || fresh.is_empty() { None } else { Some(fresh) }, wait)
+    (if same || (fresh.is_empty() && !off) { None } else { Some(fresh) }, wait)
 }
 
 /// The CPU temperature and where it comes from. A running Afterburner / HWiNFO first (read every tick), then
@@ -610,6 +619,12 @@ pub fn fill_drive_temps(health: &mut Vec<DiskHealth>, drives: &[(u32, String)], 
 
 /// Reading a GPU's sensors (NVML, D3DKMT) can wake a sleeping laptop dGPU and keep it awake, which costs
 /// battery. An adapter with no load and nothing allocated is idle, so leave it alone until it has work.
+/// Has Windows cut this card's power? With more than one adapter for a card all of them have to sleep.
+fn asleep(devices: &[(String, u32)], g: &GpuStatic) -> bool {
+    let mut of_card = devices.iter().filter(|(l, _)| *l == g.luid || g.alias_luids.contains(l)).peekable();
+    of_card.peek().is_some() && of_card.all(|(_, inst)| hardware::asleep(*inst))
+}
+
 fn worth_probing(usage: f32, dedicated_used: u64) -> bool {
     usage > 0.0 || dedicated_used > 0
 }
@@ -699,6 +714,8 @@ impl Sampler {
             disks,
             pdh: Pdh::new(),
             gpus,
+            gpus_off: hardware::disabled_gpus(),
+            gpu_devices: hardware::gpu_devices(),
             npus,
             usage: UsageStore::load(data_dir),
             boot_time: System::boot_time(),
@@ -862,6 +879,7 @@ impl Sampler {
             gpus,
             gpus_fresh: c.gpus_fresh,
             gpus_stale: c.gpus_at.is_some_and(|t| t.elapsed() > GPUS_STALE),
+            gpus_off: self.gpus_off.clone(),
             npus: c.npus.clone(),
             battery: read_battery(c.battery_detail.clone()),
             wifi: c.wifi.clone(),
@@ -996,7 +1014,9 @@ impl Sampler {
                     if !stale {
                         self.counter_luids = Some(ids);
                     } else if Instant::now() >= self.gpu_relist_at {
-                        let (fresh, wait) = relist_gpus(&self.gpus, self.gpu_relist_wait);
+                        self.gpus_off = hardware::disabled_gpus();
+                        self.gpu_devices = hardware::gpu_devices();
+                        let (fresh, wait) = relist_gpus(&self.gpus, self.gpu_relist_wait, !self.gpus_off.is_empty());
                         self.gpu_relist_wait = wait;
                         self.gpu_relist_at = Instant::now() + wait;
                         // An NPU whose driver came after start-up shows up the same way (new LUIDs).
@@ -1042,6 +1062,7 @@ impl Sampler {
                             vram_total: g.vram_total,
                             shared_used: k.shared_used,
                             shared_total: g.shared_total,
+                            asleep: gpu && !worth_probing(k.usage, k.dedicated_used) && asleep(&self.gpu_devices, g),
                             sensors: if gpu && worth_probing(k.usage, k.dedicated_used) {
                                 gpusensors::read(&g.luid, &g.name, &self.nvidia_names)
                             } else {

@@ -72,7 +72,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 const MARGIN: f64 = 8.0;
 /// After placing the popup: when to look whether it is there (`look_again`). Longer than the few placements of one step.
-const LOOK_AGAIN: Duration = Duration::from_millis(180);
+const LOOK_AGAIN: [Duration; 2] = [Duration::from_millis(180), Duration::from_millis(600)];
 const DEFAULT_W: u32 = 564;
 /// Popup height before the UI has measured its content (logical pixels).
 const DEFAULT_H: u32 = 744;
@@ -178,6 +178,10 @@ struct AppState {
     auto_pos: Mutex<Option<PhysicalPosition<i32>>>,
     /// Tray icon centre (physical px) the popup was last anchored to, so a resize can re-place it.
     anchor: Mutex<Option<(f64, f64)>>,
+    /// The work area of the screen `anchor` was on then: on a screen that looks different now the spot says nothing.
+    anchor_area: Mutex<Option<Rect4>>,
+    /// The last click was not where Windows says its icon is: another program draws the taskbar.
+    foreign_bar: AtomicBool,
     /// The WebView2 runtime has been told to give memory back (popup hidden for a while).
     trimmed: AtomicBool,
     /// Until when (ms, `now_ms`) the web views stay awake because the pointer was on the tray icon (`warm_up`).
@@ -1181,10 +1185,69 @@ fn set_pinned(window: WebviewWindow, state: AppStateRef<'_>, pinned: bool) {
 /// not Windows'), and it may be an old one (nobody waits for the taskbar here). Then the pointer says where. A key
 /// (`by_key`) says nothing about the pointer.
 fn click_anchor(icon: Option<Place>, pointer: Option<(f64, f64)>, by_key: bool) -> Option<(f64, f64)> {
-    let (Some(p), Some(at)) = (icon, pointer) else { return pointer.or(icon.map(middle)) };
+    match over_icon(icon, pointer) {
+        Some(false) if !by_key => pointer,
+        Some(_) => icon.map(middle),
+        None => pointer.or(icon.map(middle)),
+    }
+}
+
+/// left, top, right, bottom in physical pixels
+type Rect4 = [f64; 4];
+
+/// The screen and its work area at a point of the desktop.
+fn screen_at(app: &AppHandle, (x, y): (f64, f64)) -> Option<(Rect4, Rect4, f64)> {
+    let m = app.monitor_from_point(x, y).ok().flatten()?;
+    let wa = m.work_area();
+    let rect = |x: i32, y: i32, w: u32, h: u32| [x as f64, y as f64, x as f64 + w as f64, y as f64 + h as f64];
+    Some((rect(m.position().x, m.position().y, m.size().width, m.size().height), rect(wa.position.x, wa.position.y, wa.size.width, wa.size.height), m.scale_factor()))
+}
+
+/// Can the icon be at this point (of a screen and its work area)? Windows says where its own icon is, also when another
+/// program has put its bar in the taskbar's place and the hidden one lies somewhere else: the popup then opened at the top
+/// of the screen. Only a point in the strip a taskbar keeps for itself counts; a taskbar that hides by itself keeps none,
+/// there the lower edge does.
+fn in_the_bar((x, y): (f64, f64), screen: Rect4, work: Rect4, scale: f64) -> bool {
+    let within = |r: Rect4| x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
+    within(screen) && (!within(work) || (work == screen && y >= screen[3] - 80.0 * scale))
+}
+
+/// The icon's place as the taskbar tells it, if an icon can be there.
+fn told_place(app: &AppHandle) -> Option<(f64, f64)> {
+    let at = taskbar::place(PLACE_PATIENCE).map(middle)?;
+    if screen_at(app, at).is_some_and(|(screen, work, scale)| in_the_bar(at, screen, work, scale)) {
+        return Some(at);
+    }
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if !SAID.swap(true, Ordering::Relaxed) {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            if let Ok(dir) = app.path().app_data_dir() {
+                app_kit::log::tagged(&dir, "popup", &format!("the icon is said to be at {:.0},{:.0}, where no taskbar is: not believed", at.0, at.1));
+            }
+        });
+    }
+    None
+}
+
+/// The spot of the last click on the icon (or where the popup last belonged), while its screen looks as it did then.
+fn remembered_spot(app: &AppHandle, state: &AppState) -> Option<(f64, f64)> {
+    let at = (*state.anchor.lock().unwrap())?;
+    let area = *state.anchor_area.lock().unwrap();
+    screen_at(app, at).filter(|s| Some(s.1) == area).map(|_| at)
+}
+
+/// The icon was clicked here: the popup belongs here, also when it is opened from the menu.
+fn remember_spot(app: &AppHandle, state: &AppState, at: (f64, f64)) {
+    *state.anchor_area.lock().unwrap() = screen_at(app, at).map(|s| s.1);
+    *state.anchor.lock().unwrap() = Some(at);
+}
+
+/// Was the pointer over the icon Windows knows of? (None: one of the two is not known.)
+fn over_icon(icon: Option<Place>, pointer: Option<(f64, f64)>) -> Option<bool> {
+    let (p, at) = (icon?, pointer?);
     let (x, y) = middle(p);
-    let near = (at.0 - x).abs() <= (p[2] - p[0]) as f64 && (at.1 - y).abs() <= (p[3] - p[1]) as f64;
-    Some(if near || by_key { (x, y) } else { at })
+    Some((at.0 - x).abs() <= (p[2] - p[0]) as f64 && (at.1 - y).abs() <= (p[3] - p[1]) as f64)
 }
 
 fn middle(p: Place) -> (f64, f64) {
@@ -1219,21 +1282,23 @@ fn primary_corner(app: &AppHandle) -> Option<(f64, f64)> {
 /// Place the popup next to the tray icon, clamped to the monitor work area (which already excludes the
 /// taskbar, wherever it is docked). `anchor` is the icon centre when the user clicked it; otherwise
 /// (hotkey, menu, second launch) the icon's current rectangle, the last known spot, the primary
-/// monitor's bottom-right corner and finally the cursor are tried in that order.
+/// monitor's bottom-right corner and finally the cursor are tried in that order. With another program's taskbar the
+/// last known spot (a click on that one) comes first.
 fn position_popup(window: &WebviewWindow, state: &AppState, anchor: Option<(f64, f64)>, keep_size: bool) {
     let app = window.app_handle();
-    let from_tray = || taskbar::place(PLACE_PATIENCE).map(middle);
-    let remembered = *state.anchor.lock().unwrap();
+    let from_tray = || told_place(app);
+    let remembered = || remembered_spot(app, state);
+    let foreign = || state.foreign_bar.load(Ordering::Relaxed).then(remembered).flatten();
     let cursor = || window.cursor_position().ok().map(|p| (p.x, p.y));
     let Some(anchor) = anchor
+        .or_else(foreign)
         .or_else(from_tray)
-        .or(remembered)
+        .or_else(remembered)
         .or_else(|| primary_corner(app))
         .or_else(cursor)
     else {
         return;
     };
-    *state.anchor.lock().unwrap() = Some(anchor);
     place_popup(window, state, anchor, if keep_size { PopupSize::Keep } else { PopupSize::Fit });
 }
 
@@ -1256,7 +1321,7 @@ fn place_popup(window: &WebviewWindow, state: &AppState, anchor: (f64, f64), siz
     let Some((mon, (ax, ay))) = on(anchor).or_else(|| on(primary_corner(app)?)) else {
         return;
     };
-    *state.anchor.lock().unwrap() = Some((ax, ay));
+    remember_spot(app, state, (ax, ay));
     // Everything is computed with the *target* monitor's scale: the window may still sit on another one.
     let scale = mon.scale_factor();
     let margin = MARGIN * scale;
@@ -1295,29 +1360,38 @@ fn place_popup(window: &WebviewWindow, state: &AppState, anchor: (f64, f64), siz
 }
 
 /// A popup was seen with its new size at its old place, high up on the screen (Dec 2026, in a remote session). Whatever
-/// moved it back: a moment after the last placement we look whether it stands where it was put, and put it there once more.
+/// moved it back: twice after the last placement we look whether it stands where it was put, and put it there once more.
 fn look_again(window: &WebviewWindow, state: &AppState, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) {
     let turn = state.place_turn.fetch_add(1, Ordering::SeqCst) + 1;
     let window = window.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(LOOK_AGAIN);
         let app = window.app_handle().clone();
         let state = app.state::<Arc<AppState>>();
+        let started = Instant::now();
         let ours = || {
             state.place_turn.load(Ordering::SeqCst) == turn
                 && !state.pinned.load(Ordering::Relaxed)
                 && !is_resizing(&state)
                 && window.is_visible().unwrap_or(false)
         };
-        let (Ok(p), Ok(s)) = (window.outer_position(), window.outer_size()) else { return };
-        if !ours() || stands((p.x, p.y, s.width, s.height), (pos.x, pos.y, size.width, size.height)) {
-            return;
+        for after in LOOK_AGAIN {
+            std::thread::sleep(after.saturating_sub(started.elapsed()));
+            let (Ok(p), Ok(s)) = (window.outer_position(), window.outer_size()) else { return };
+            if !ours() {
+                return;
+            }
+            if stands((p.x, p.y, s.width, s.height), (pos.x, pos.y, size.width, size.height)) {
+                continue;
+            }
+            let was = format!(
+                "the popup stood at {},{} {}x{} instead of {},{} {}x{} ({} ms after it was put there)",
+                p.x, p.y, s.width, s.height, pos.x, pos.y, size.width, size.height, after.as_millis()
+            );
+            if let Ok(dir) = app.path().app_data_dir() {
+                app_kit::log::tagged(&dir, "popup", &was);
+            }
+            move_and_resize(&window, pos, size, scale);
         }
-        let was = format!("the popup stood at {},{} {}x{} instead of {},{} {}x{}", p.x, p.y, s.width, s.height, pos.x, pos.y, size.width, size.height);
-        if let Ok(dir) = app.path().app_data_dir() {
-            app_kit::log::tagged(&dir, "popup", &was);
-        }
-        move_and_resize(&window, pos, size, scale);
     });
 }
 
@@ -1648,16 +1722,31 @@ fn toggle_popup(app: &AppHandle, anchor: Option<(f64, f64)>, clicked: Instant) {
     }
 }
 
+/// A click tells whether the taskbar the user sees is Windows' own.
+fn note_bar(app: &AppHandle, icon: Option<Place>, pointer: Option<(f64, f64)>, by_key: bool) {
+    if let Some(over) = over_icon(icon, pointer).filter(|_| !by_key) {
+        app.state::<Arc<AppState>>().foreign_bar.store(!over, Ordering::Relaxed);
+    }
+}
+
 /// The icon was clicked, or the pointer is on it (`taskbar`).
 fn icon_event(app: &AppHandle, e: taskbar::Event) {
     match e.mouse {
         Mouse::Left => {
             let by_key = key_pressed();
             let icon = if by_key || e.at.is_none() { taskbar::place(PLACE_PATIENCE) } else { taskbar::last_place() };
+            note_bar(app, icon, e.at, by_key);
             toggle_popup(app, click_anchor(icon, e.at, by_key), e.when);
         }
         Mouse::Right => {
-            if let Some(at) = e.at.or(taskbar::last_place().map(middle)) {
+            let icon = taskbar::last_place();
+            note_bar(app, icon, e.at, key_pressed());
+            if let Some(at) = e.at.or(icon.map(middle)) {
+                // what the menu opens (the popup, its settings) belongs to the icon that was clicked
+                let state = app.state::<Arc<AppState>>();
+                if let Some(at) = click_anchor(icon, e.at, false).filter(|_| !popup_visible(app)) {
+                    remember_spot(app, &state, at);
+                }
                 show_menu(app, at);
             }
         }
@@ -2511,6 +2600,8 @@ pub fn run() {
                 pinned_pos: Mutex::new(None),
                 auto_pos: Mutex::new(None),
                 anchor: Mutex::new(None),
+                anchor_area: Mutex::new(None),
+                foreign_bar: AtomicBool::new(false),
                 trimmed: AtomicBool::new(false),
                 warm_until: AtomicU64::new(0),
                 tray_tip: Mutex::default(),
@@ -2979,6 +3070,23 @@ mod tests {
         assert_eq!(click_anchor(None, Some((900.0, 1400.0)), false), Some((900.0, 1400.0)));
         assert_eq!(click_anchor(icon, None, false), Some((2230.0, 1409.0)), "Windows did not say where the pointer is");
         assert_eq!(click_anchor(None, None, false), None, "then the usual corner");
+        assert_eq!((over_icon(icon, Some((2225.0, 1410.0))), over_icon(icon, Some((900.0, 30.0))), over_icon(None, Some((1.0, 1.0)))), (Some(true), Some(false), None));
+    }
+
+    #[test]
+    fn a_place_where_no_taskbar_is_is_not_believed() {
+        let screen = [0.0, 0.0, 2880.0, 1800.0];
+        let below = [0.0, 0.0, 2880.0, 1716.0];
+        assert!(in_the_bar((2300.0, 1760.0), screen, below, 1.75), "the usual one");
+        assert!(!in_the_bar((2870.0, 20.0), screen, below, 1.75), "a hidden taskbar at the top, another program's at the bottom");
+        assert!(!in_the_bar((2300.0, 1820.0), screen, below, 1.75), "below the screen");
+        assert!(in_the_bar((900.0, 20.0), screen, [0.0, 60.0, 2880.0, 1800.0], 1.75), "a taskbar at the top");
+        assert!(in_the_bar((30.0, 1500.0), screen, [70.0, 0.0, 2880.0, 1800.0], 1.75), "at the left");
+        // it hides by itself: only the lower edge
+        assert!(in_the_bar((2300.0, 1780.0), screen, screen, 1.75));
+        assert!(!in_the_bar((2300.0, 20.0), screen, screen, 1.75));
+        // a screen left of the primary one
+        assert!(in_the_bar((-500.0, 1060.0), [-1920.0, 0.0, 0.0, 1080.0], [-1920.0, 0.0, 0.0, 1040.0], 1.0));
     }
 
     #[test]

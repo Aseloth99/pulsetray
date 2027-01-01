@@ -73,6 +73,8 @@ export interface Gpu {
   vramTotal: number;
   sharedUsed: number;
   sharedTotal: number;
+  /** Windows cut the card's power because nothing uses it (a laptop's second card). */
+  asleep?: boolean;
   sensors: GpuSensors;
 }
 
@@ -260,6 +262,8 @@ export interface Metrics {
   /** Temperature / wear per physical drive (diskhealth.rs); empty when no drive reports it. */
   diskHealth?: DiskHealth[];
   gpus: Gpu[];
+  /** Names of the cards that are in the PC but switched off in Windows (Device Manager). */
+  gpusOff?: string[];
   /** The NPUs; empty (or missing) on a PC without one, and the NPU tile is not shown then. */
   npus?: Npu[];
   battery: Battery;
